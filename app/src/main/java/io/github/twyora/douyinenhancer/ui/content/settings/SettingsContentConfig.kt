@@ -1,0 +1,47 @@
+package io.github.twyora.douyinenhancer.ui.content.settings
+
+data class SettingsContentSaveConfig(
+    val purifyCommentImage: Boolean,
+    val unlockCommentEmoji: Boolean,
+    val downloadCommentAudio: Boolean,
+    val removeVideoWatermark: Boolean,
+    val bypassVideoDownload: Boolean,
+    val removeMultiImageWatermark: Boolean,
+    val unfilterTodayPubDownload: Boolean,
+    val preserveOfflineCache: Boolean,
+    val unlimitedOfflineCacheCount: Boolean
+)
+
+data class SettingsContentFeedConfig(
+    val disableDoubleTapDigg: Boolean,
+    val doubleTapOpenComment: Boolean,
+    val bypassListenAweme: Boolean,
+    val preserveAwemeRevision: Boolean,
+    val forceProgressSeekBarVisible: Boolean,
+    val forceDescTimeVisible: Boolean,
+    val purifyShareLink: Boolean,
+    val blockAutoReplay: Boolean,
+    val blockAutoResumePlayback: Boolean,
+    val keepInheritedSpeed: Boolean
+)
+
+data class SettingsContentUiConfig(val keepDanmakuVisible: Boolean, val hideFollowButton: Boolean, val keepCleanMode: Boolean)
+
+data class SettingsContentMessageConfig(
+    val antiRecallEnabled: Boolean,
+    val antiRecallIncludeSelf: Boolean,
+    val antiRecallAppendTag: Boolean,
+    val antiRecallShowToast: Boolean,
+    val disableReadReceipt: Boolean,
+    val disableTypingStatus: Boolean
+)
+
+data class SettingsContentModuleConfig(val hiddenFeature: Boolean, val disableVerbose: Boolean)
+
+data class SettingsContentConfig(
+    val messageState: SettingsContentMessageConfig,
+    val saveState: SettingsContentSaveConfig,
+    val feedState: SettingsContentFeedConfig,
+    val uiState: SettingsContentUiConfig,
+    val moduleState: SettingsContentModuleConfig
+)

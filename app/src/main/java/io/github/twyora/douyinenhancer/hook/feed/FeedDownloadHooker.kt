@@ -1,0 +1,161 @@
+package io.github.twyora.douyinenhancer.hook.feed
+
+import com.highcapable.kavaref.extension.createInstance
+import com.highcapable.yukihookapi.extension.kavaref.intercept
+import com.highcapable.yukihookapi.hook.core.YukiHookCreator
+import com.highcapable.yukihookapi.hook.log.YLog
+import io.github.twyora.douyinenhancer.config.ConfigManager
+import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
+import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
+import io.github.twyora.douyinenhancer.utils.HookTransaction
+import io.github.twyora.douyinenhancer.utils.Reflect.getField
+import io.github.twyora.douyinenhancer.utils.Reflect.getStaticField
+import io.github.twyora.douyinenhancer.utils.Reflect.invokeMethod
+import io.github.twyora.douyinenhancer.utils.Reflect.invokeStaticMethod
+import io.github.twyora.douyinenhancer.utils.Reflect.resolveMethod
+import io.github.twyora.douyinenhancer.utils.Reflect.setField
+import io.github.twyora.douyinenhancer.utils.Reflect.setFieldQuietly
+
+@HookOnMainProcess
+object FeedDownloadHooker : DouyinBaseHooker() {
+    private val TAG = this::class.simpleName
+
+    override fun onHook() {
+        if (!ConfigManager.save.feedDownloadBypass.value) {
+            YLog.info("$TAG: bypass feed download is disabled, skipping hook")
+            return
+        }
+
+        HookTransaction.begin {
+            install {
+                installForceActionStatusNormalHook()
+            }
+            install {
+                installOverrideAwemeDownloadStatusHook()
+            }
+            install {
+                installOverridePrivacyVideoDownloadStatusHook()
+            }
+        }.onFailure { throwable ->
+            YLog.error("$TAG: failed to install feed download hooks", throwable)
+        }
+    }
+
+    private fun installForceActionStatusNormalHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.absPermissionChecker.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.absPermissionChecker.getActionCheckResult()
+        ).intercept {
+            val actionCheckResult = proceed() ?: run {
+                YLog.warn(
+                    "$TAG: action permission check result is null"
+                )
+                return@intercept null
+            }
+            val actionStatus = actionCheckResult.getField(
+                douyin.actionCheckResult.actionStatus
+            ) ?: run {
+                YLog.warn("$TAG: action status is null")
+                return@intercept actionCheckResult
+            }
+
+            val normalStatus = douyin.actionStatus.selfClass?.getStaticField(
+                douyin.actionStatus.normal
+            )
+
+            if (actionStatus != normalStatus) {
+                YLog.info("$TAG: forcing action status from $actionStatus to $normalStatus to allow download")
+                actionCheckResult.setField(
+                    douyin.actionCheckResult.actionStatus,
+                    normalStatus
+                )
+            }
+            actionCheckResult
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to force feed download status to normal", throwable)
+            }
+        }
+    }
+
+    private fun installOverrideAwemeDownloadStatusHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.galleryShareHelper.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.galleryShareHelper.startDownload()
+        ).intercept {
+            val aweme = args.firstOrNull {
+                douyin.aweme.selfClass?.isInstance(it) == true
+            } ?: run {
+                YLog.error("$TAG: aweme not found in argument list")
+                return@intercept proceed()
+            }
+            val downloadStatus = aweme.invokeMethod<Int>(
+                douyin.aweme.getDownloadStatus()
+            )?.also {
+                YLog.debug("$TAG: aweme download status: $it")
+            }
+
+            if (downloadStatus != 0) {
+                YLog.info("$TAG: resetting aweme download status from $downloadStatus to 0 to allow download")
+                aweme.getField(
+                    douyin.aweme.status
+                )?.setField(
+                    douyin.awemeStatus.downloadStatus,
+                    0
+                )
+            }
+            proceed()
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to reset aweme download status", throwable)
+            }
+        }
+    }
+
+    private fun installOverridePrivacyVideoDownloadStatusHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.sharePrivacyVideoApi.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.sharePrivacyVideoApi.getDownloadStatus()
+        ).intercept {
+            val itemId = args.firstNotNullOfOrNull {
+                it as? String
+            }
+            YLog.info("$TAG: privacy video download status query aweme id: $itemId")
+
+            val response = douyin.sharePrivacyVideoApi.privacyVideoResponse.selfClass?.createInstance()?.apply {
+                setFieldQuietly(
+                    douyin.sharePrivacyVideoApi.privacyVideoResponse.msg,
+                    ""
+                )
+                setFieldQuietly(
+                    douyin.sharePrivacyVideoApi.privacyVideoResponse.status,
+                    0
+                )
+            } ?: run {
+                YLog.error("$TAG: failed to build the allowed-download response")
+                return@intercept proceed()
+            }
+
+            douyin.rxObservable.selfClass?.invokeStaticMethod(
+                douyin.rxObservable.just(),
+                response
+            ) ?: run {
+                YLog.error("$TAG: wrapped allowed-download response is null")
+                return@intercept proceed()
+            }
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to bypass privacy video download status check", throwable)
+            }
+        }
+    }
+}

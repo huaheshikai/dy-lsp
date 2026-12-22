@@ -1,0 +1,42 @@
+package io.github.twyora.douyinenhancer.hook.feed
+
+import com.highcapable.yukihookapi.extension.kavaref.intercept
+import com.highcapable.yukihookapi.hook.core.YukiHookCreator
+import com.highcapable.yukihookapi.hook.log.YLog
+import io.github.twyora.douyinenhancer.config.ConfigManager
+import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
+import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
+import io.github.twyora.douyinenhancer.utils.Reflect.resolveMethod
+
+@HookOnMainProcess
+object FeedDoubleTapDiggHooker : DouyinBaseHooker() {
+    private val TAG = this::class.simpleName
+
+    override fun onHook() {
+        if (!ConfigManager.feed.interceptDoubleTapDigg.value) {
+            YLog.info("$TAG: double-tap digg interception is disabled, skipping hook")
+            return
+        }
+
+        installInterceptDoubleTapDiggHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install double-tap digg interception hook", throwable)
+        }
+    }
+
+    private fun installInterceptDoubleTapDiggHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.baseListFragmentPanel.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.baseListFragmentPanel.handleBigDiggViewClick()
+        ).intercept {
+            YLog.info("$TAG: intercepting double-tap digg")
+            null
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to intercept double-tap digg", throwable)
+            }
+        }
+    }
+}

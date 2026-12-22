@@ -1,0 +1,401 @@
+package io.github.twyora.douyinenhancer.hook.feed
+
+import android.graphics.Bitmap
+import com.highcapable.yukihookapi.extension.kavaref.intercept
+import com.highcapable.yukihookapi.hook.core.YukiHookCreator
+import com.highcapable.yukihookapi.hook.log.YLog
+import io.github.twyora.douyinenhancer.config.ConfigManager
+import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
+import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
+import io.github.twyora.douyinenhancer.utils.MimeTypeDetector
+import io.github.twyora.douyinenhancer.utils.Reflect.getField
+import io.github.twyora.douyinenhancer.utils.Reflect.invokeMethod
+import io.github.twyora.douyinenhancer.utils.Reflect.invokeMethodOrNull
+import io.github.twyora.douyinenhancer.utils.Reflect.invokeStaticMethod
+import io.github.twyora.douyinenhancer.utils.Reflect.resolveMethod
+import io.github.twyora.douyinenhancer.utils.Reflect.setField
+import java.io.File
+import java.io.FileInputStream
+import org.apache.commons.collections4.queue.CircularFifoQueue
+
+@HookOnMainProcess
+object FeedMultiImageHooker : DouyinBaseHooker() {
+    private val TAG = this::class.simpleName
+
+    private val seenAwemeIds = CircularFifoQueue<String>(5)
+
+    override fun onHook() {
+        if (!ConfigManager.save.feedMultiImageRemoveWatermark.value) {
+            YLog.info("$TAG: remove watermark is disabled, skipping hook")
+            return
+        }
+
+        installInjectPlayUrlIntoImageDownloadHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install inject play URL into image download hook", throwable)
+        }
+
+        installConvertVvicImageToPngHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install convert vvic image to png hook", throwable)
+        }
+
+        installConvertSingleVvicImageToMp4Hook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install convert single vvic image to mp4 hook", throwable)
+        }
+        installConvertMultiVvicImagesToMp4Hook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install convert multi vvic images to mp4 hook", throwable)
+        }
+        installDisableSaveImageToVideoLocalWaterMaskHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install disable save-image-to-video local watermark hook", throwable)
+        }
+
+        installConvertVvicCoverImageToPngHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install convert vvic cover image to png hook", throwable)
+        }
+        installDisableVEAddLiveVideoWaterMarkHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install disable ve-add-live-video-water-mark hook", throwable)
+        }
+    }
+
+    private fun installInjectPlayUrlIntoImageDownloadHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.downloadAction.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.downloadAction.startDownload()
+        ).intercept {
+            val aweme = instance.getField(
+                douyin.downloadAction.aweme
+            ) ?: run {
+                YLog.error("$TAG: aweme is null in download action")
+                return@intercept proceed()
+            }
+            if (aweme.invokeMethod<Boolean>(
+                    douyin.aweme.isMultiImage()
+                ) == false
+            ) {
+                return@intercept proceed()
+            }
+
+            // skip if this post was already processed
+            aweme.invokeMethodOrNull<String>(
+                douyin.aweme.getAid()
+            )?.let {
+                if (seenAwemeIds.contains(it)) {
+                    YLog.debug("$TAG: skipping multi-image post $it as it was already processed")
+                    return@intercept proceed()
+                }
+                seenAwemeIds.add(it)
+            }
+
+            val awemeImages = aweme.getField<List<*>>(
+                douyin.aweme.images
+            ).takeIf {
+                !it.isNullOrEmpty()
+            } ?: run {
+                YLog.error("$TAG: aweme.images is null or empty")
+                return@intercept proceed()
+            }
+
+            awemeImages.forEach { imageStruct ->
+                if (imageStruct == null) {
+                    return@forEach
+                }
+
+                // use the play URL as the image download URL
+                imageStruct.getField<List<*>>(
+                    douyin.imageUrlStruct.urlList
+                ).takeIf {
+                    !it.isNullOrEmpty()
+                }?.let { urlList ->
+                    YLog.info("$TAG: image has play URL, override download URL with $urlList")
+                    imageStruct.setField(
+                        douyin.imageUrlStruct.downloadUrlList,
+                        urlList
+                    )
+                } ?: run {
+                    YLog.warn("$TAG: image has no play URL")
+                }
+
+                // also replace the video's download URL when the post has a video
+                imageStruct.getField(
+                    douyin.imageUrlStruct.video
+                )?.let { video ->
+                    video.invokeMethod(
+                        douyin.video.getPlayAddr()
+                    )?.let { playAddr ->
+                        video.setField(
+                            douyin.video.downloadAddr,
+                            playAddr
+                        )
+                        YLog.info("$TAG: play URL used as video download address")
+                    }?.also {
+                        video.setField(
+                            douyin.video.hasWaterMark,
+                            false
+                        )
+                        video.setField(
+                            douyin.video.hasSuffixWaterMark,
+                            false
+                        )
+                    }
+                }
+            }
+            proceed()
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to inject play URL into image download", throwable)
+            }
+        }
+    }
+
+    private fun installDisableSaveImageToVideoLocalWaterMaskHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.abTestServiceImpl.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.abTestServiceImpl.enableSaveImageToVideoLocalWaterMask()
+        ).intercept {
+            YLog.info("$TAG: disabling local watermark for save-image-to-video")
+            false
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to disable save-image-to-video local watermark", throwable)
+            }
+        }
+    }
+
+    private fun installConvertVvicCoverImageToPngHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.downloadLivePhotoExecutor.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.downloadLivePhotoExecutor.encodeLivePhoto()
+        ).intercept {
+            val downloadTask = args.firstOrNull {
+                douyin.absTask.selfClass?.isInstance(it) == true
+            } ?: run {
+                YLog.error("$TAG: download task not found in argument list")
+                return@intercept proceed()
+            }
+
+            val vvicImagePathList = downloadTask.invokeMethod<List<String?>>(
+                douyin.absTask.getTargetFilePaths()
+            )?.filterNotNull()?.filter {
+                it.isNotBlank() && File(it).exists() &&
+                    MimeTypeDetector.default.detect(it).getOrNull()?.mimeType == "image/vvic"
+            }
+
+            YLog.info("$TAG: vvic image path list: $vvicImagePathList")
+
+            vvicImagePathList?.forEach { it ->
+                overwriteVvicWithPng(it).onFailure { throwable ->
+                    YLog.error("$TAG: failed to convert $it to png", throwable)
+                }.onSuccess {
+                    YLog.debug("$TAG: converted $it to png")
+                }
+            }
+            proceed()
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to convert vvic cover image to png", throwable)
+            }
+        }
+    }
+
+    private fun installDisableVEAddLiveVideoWaterMarkHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.abTestServiceImpl.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.abTestServiceImpl.enableVEAddLiveVideoWaterMark()
+        ).intercept {
+            YLog.info("$TAG: disabling watermark for live video")
+            false
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to disable ve-add-live-video-water-mark", throwable)
+            }
+        }
+    }
+
+    private fun installConvertVvicImageToPngHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.downLoadExecutor.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.downLoadExecutor.execute()
+        ).intercept {
+            val downloadTask = args.firstOrNull {
+                douyin.absTask.selfClass?.isInstance(it) == true
+            } ?: run {
+                YLog.error("$TAG: download task not found in argument list")
+                return@intercept proceed()
+            }
+
+            val imageFilePath = downloadTask.invokeMethod<List<String?>>(
+                douyin.absTask.getTargetFilePaths()
+            )?.filterNotNull()?.filter {
+                it.isNotBlank() && File(it).exists() &&
+                    MimeTypeDetector.default.detect(it).getOrNull()?.mimeType == "image/vvic"
+            } ?: run {
+                YLog.error("$TAG: image file path is null when downloading image")
+                return@intercept proceed()
+            }
+
+            YLog.info("$TAG: vvic image path list: $imageFilePath")
+            imageFilePath.forEach { it ->
+                overwriteVvicWithPng(it).onFailure { throwable ->
+                    YLog.error("$TAG: failed to convert $it to png", throwable)
+                }.onSuccess {
+                    YLog.debug("$TAG: converted $it to png")
+                }
+            }
+            proceed()
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to convert vvic image to png", throwable)
+            }
+        }
+    }
+
+    private fun installConvertSingleVvicImageToMp4Hook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.storyServiceImpl.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.storyServiceImpl.convertImgToMp4()
+        ).intercept {
+            val vvicImagePathList = args.filterIsInstance<String>().toSet().filter {
+                it.isNotBlank() && File(it).canRead() && MimeTypeDetector.default.detect(it).getOrNull()?.mimeType == "image/vvic"
+            }
+
+            YLog.info("$TAG: vvic image path list: $vvicImagePathList")
+            vvicImagePathList.forEach {
+                overwriteVvicWithPng(it).onFailure { throwable ->
+                    YLog.error("$TAG: failed to convert $it to png", throwable)
+                }.onSuccess {
+                    YLog.debug("$TAG: converted $it to png")
+                }
+            }
+            proceed()
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to convert single vvic image to png in mp4 composer", throwable)
+            }
+        }
+    }
+
+    private fun installConvertMultiVvicImagesToMp4Hook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.storyServiceImpl.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.storyServiceImpl.convertSingleLivePhotoToMp4UseMusicUrl()
+        ).intercept {
+            val imagePathList = args.firstNotNullOfOrNull {
+                it as? List<*>
+            }?.toSet() ?: run {
+                YLog.error("$TAG: image path list not found in argument list")
+                return@intercept proceed()
+            }
+            val vvicImagePathList = imagePathList.filterIsInstance<String>().filter {
+                it.isNotBlank() && File(it).canRead() &&
+                    MimeTypeDetector.default.detect(it).getOrNull()?.mimeType == "image/vvic"
+            }
+
+            YLog.info("$TAG: vvic image path list: $vvicImagePathList")
+            vvicImagePathList.forEach {
+                overwriteVvicWithPng(it).onFailure { throwable ->
+                    YLog.error("$TAG: failed to convert $it to png", throwable)
+                }.onSuccess {
+                    YLog.debug("$TAG: converted $it to png")
+                }
+            }
+            proceed()
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to convert multi vvic images to png in mp4 composer", throwable)
+            }
+        }
+    }
+
+    private fun overwriteVvicWithPng(imageFilePath: String) = runCatching {
+        val imageFile = File(imageFilePath)
+        if (!imageFile.canRead()) {
+            throw kotlinx.io.IOException("image file not readable: ${imageFile.absolutePath}")
+        }
+        YLog.debug("$TAG: image file absolute path: ${imageFile.absolutePath}")
+
+        val fvvicInfo = MimeTypeDetector.default.detect(imageFile).getOrThrow()
+        require(fvvicInfo.mimeType == "image/vvic") {
+            "image is not in vvic format; got ${fvvicInfo.mimeType}"
+        }
+
+        val imageBytes = FileInputStream(imageFile).use {
+            it.readBytes()
+        }
+
+        val bitmap = douyin.heif.selfClass?.invokeStaticMethod(
+            douyin.heif.toRgba(),
+            /* vvicBytes = */
+            imageBytes,
+            /* ttheifOpt = */
+            true,
+            /* length = */
+            imageBytes.size,
+            /* vvicDecOpt = */
+            true,
+            /* vvicOptMode = */
+            0,
+            /* heicUseWpp = */
+            true,
+            /* heicDecodeThreads = */
+            1,
+            /* vvicUseWpp = */
+            true,
+            /* vvicDecodeThreads = */
+            1,
+            /* sampleSize = */
+            1,
+            /* cropLeft = */
+            -1,
+            /* cropTop = */
+            -1,
+            /* cropHeight = */
+            -1,
+            /* cropWidth = */
+            -1,
+            /* fixVvicDecode = */
+            true
+        )?.invokeMethod(
+            douyin.heifData.newBitmap(),
+            null,
+            Bitmap.Config.ARGB_8888
+        )?.invokeMethod<Bitmap>(
+            douyin.closeableReference.get()
+        )
+        if (bitmap == null) {
+            throw RuntimeException("failed to decode vvic image to bitmap")
+        }
+
+        val pngFile = imageFile.resolveSibling("${imageFile.nameWithoutExtension}.png")
+        try {
+            pngFile.outputStream().use { out ->
+                require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    "failed to compress vvic image to png"
+                }
+            }
+            imageFile.writeBytes(pngFile.readBytes())
+        } finally {
+            bitmap.recycle()
+            pngFile.delete()
+        }
+    }
+}

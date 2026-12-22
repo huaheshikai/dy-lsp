@@ -1,0 +1,55 @@
+package io.github.twyora.douyinenhancer.hook.feed
+
+import com.highcapable.yukihookapi.extension.kavaref.intercept
+import com.highcapable.yukihookapi.hook.core.YukiHookCreator
+import com.highcapable.yukihookapi.hook.log.YLog
+import io.github.twyora.douyinenhancer.config.ConfigManager
+import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
+import io.github.twyora.douyinenhancer.hook.DouyinPackage
+import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
+import io.github.twyora.douyinenhancer.utils.Reflect.getFieldOrNull
+import io.github.twyora.douyinenhancer.utils.Reflect.resolveMethod
+
+@HookOnMainProcess
+object FeedResumeHooker : DouyinBaseHooker() {
+    private val TAG = this::class.simpleName
+
+    override fun onHook() {
+        if (!ConfigManager.feed.blockResumePlayback.value) {
+            YLog.info("$TAG: block resume playback is disabled, skipping hook")
+            return
+        }
+
+        installBlockResumePlaybackHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install block resume playback hook", throwable)
+        }
+    }
+
+    private fun installBlockResumePlaybackHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.baseListFragmentPanel.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.baseListFragmentPanel.canPlayOnVideoReady()
+        ).intercept {
+            val playStatus = instance.getFieldOrNull(
+                douyin.baseListFragmentPanel.mPlayStateHelper
+            )?.getFieldOrNull<Int>(
+                douyin.playStatusHelper.playStatus
+            ) ?: DouyinPackage.PlayStatusHelperModule.PLAY_STATUS_PAUSED
+
+            YLog.debug("$TAG: current play status: $playStatus")
+            if (playStatus != DouyinPackage.PlayStatusHelperModule.PLAY_STATUS_PAUSED) {
+                return@intercept proceed()
+            }
+
+            YLog.info("$TAG: current play status is paused; intercept to prevent resume")
+            false
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to intercept resume of video playback on surface created", throwable)
+            }
+        }
+    }
+}

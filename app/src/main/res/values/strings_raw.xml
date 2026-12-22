@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="author_url">https://github.com/twyora</string>
+    <string name="repository_url">https://github.com/twyora/DouyinEnhancer</string>
+    <string name="telegram_url">https://t.me/+d8bFo0maZQs4MTk1</string>
+    <string name="latest_release_page_url">https://github.com/twyora/DouyinEnhancer/releases/latest</string>
+    <string name="latest_release_api_url">https://api.github.com/repos/twyora/DouyinEnhancer/releases/latest</string>
+    <string-array name="valid_verification_urls">
+        <item>github.com/twyora/DouyinEnhancer</item>
+        <item>github.com/Xposed-Modules-Repo/io.github.twyora.douyinenhancer</item>
+    </string-array>
+    <string name="docs_url">https://github.com/twyora/DouyinEnhancer/tree/main/docs</string>
+</resources>

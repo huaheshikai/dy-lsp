@@ -1,0 +1,49 @@
+package io.github.twyora.douyinenhancer.hook.comment
+
+import com.highcapable.yukihookapi.extension.kavaref.intercept
+import com.highcapable.yukihookapi.hook.core.YukiHookCreator
+import com.highcapable.yukihookapi.hook.log.YLog
+import io.github.twyora.douyinenhancer.config.ConfigManager
+import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
+import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
+import io.github.twyora.douyinenhancer.utils.Reflect.getField
+import io.github.twyora.douyinenhancer.utils.Reflect.resolveMethod
+
+@HookOnMainProcess
+object CommentImageHooker : DouyinBaseHooker() {
+    private val TAG = this::class.simpleName
+
+    override fun onHook() {
+        if (!ConfigManager.save.purifyCommentImage.value) {
+            YLog.info("$TAG: purify comment image disabled, skipping hook")
+            return
+        }
+
+        installOverrideDownloadUrlHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install override download url hook", throwable)
+        }
+    }
+
+    private fun installOverrideDownloadUrlHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.commentImageStruct.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.commentImageStruct.getDownloadUrl()
+        ).intercept {
+            val originUrl = instance.getField(
+                douyin.commentImageStruct.originUrl
+            )
+
+            originUrl?.let {
+                YLog.debug("$TAG: origin url present, override download url with $it")
+                it
+            } ?: proceed()
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to override download url with origin url", throwable)
+            }
+        }
+    }
+}

@@ -1,0 +1,93 @@
+package io.github.twyora.douyinenhancer.hook.ui
+
+import com.highcapable.yukihookapi.extension.kavaref.intercept
+import com.highcapable.yukihookapi.hook.core.YukiHookCreator
+import com.highcapable.yukihookapi.hook.log.YLog
+import com.highcapable.yukihookapi.hook.param.HookChain
+import io.github.twyora.douyinenhancer.config.ConfigManager
+import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
+import io.github.twyora.douyinenhancer.hook.DouyinPackage
+import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
+import io.github.twyora.douyinenhancer.utils.Reflect.resolveMethod
+
+@HookOnMainProcess
+object HomeBottomTabHooker : DouyinBaseHooker() {
+    private val TAG = this::class.simpleName
+
+    private val tabIdsToRemove by lazy {
+        val config = ConfigManager.homeTab
+        listOf(
+            config.hideHomepageHome.value to DouyinPackage.TabNodeModule.TAB_ID_HOMEPAGE_HOME,
+            config.hideHomepageMallBottom.value to DouyinPackage.TabNodeModule.TAB_ID_HOMEPAGE_MALL,
+            config.hideHomepageFamiliarBottom.value to DouyinPackage.TabNodeModule.TAB_ID_HOMEPAGE_FAMILIAR,
+            config.hideHomepagePublish.value to DouyinPackage.TabNodeModule.TAB_ID_HOMEPAGE_PUBLISH,
+            config.hideHomepageNotification.value to DouyinPackage.TabNodeModule.TAB_ID_HOMEPAGE_NOTIFICATION,
+            config.hideHomepageProfile.value to DouyinPackage.TabNodeModule.TAB_ID_HOMEPAGE_PROFILE
+        ).filter {
+            it.first
+        }.map {
+            it.second
+        }.toSet().takeIf {
+            it.isNotEmpty()
+        }
+    }
+
+    private val pruneBottomTabIds: HookChain.() -> Any? = pruneBottom@{
+        val result = proceed<MutableList<*>>() ?: run {
+            YLog.error("$TAG: original bottom tab ids is null")
+            return@pruneBottom null
+        }
+
+        tabIdsToRemove?.let {
+            result.removeAll(it)
+        }
+
+        result
+    }
+
+    override fun onHook() {
+        if (!ConfigManager.homeTab.bottomMainSwitch.value) {
+            YLog.info("$TAG: bottom tab hiding disabled, skipping hook")
+            return
+        }
+
+        installRemoveBottomTabItemsRemoteHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install remote bottom tab items removal hook", throwable)
+        }
+        installRemoveBottomTabItemsDefaultHook().onFailure { throwable ->
+            YLog.error("$TAG: failed to install default bottom tab items removal hook", throwable)
+        }
+    }
+
+    private fun installRemoveBottomTabItemsRemoteHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.homeTabDataSourceServer.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.homeTabDataSourceServer.getShowingBottomTabIds()
+        ).intercept {
+            run(pruneBottomTabIds)
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to remove blocklisted ids from bottom tab", throwable)
+            }
+        }
+    }
+
+    private fun installRemoveBottomTabItemsDefaultHook(): Result<YukiHookCreator.MemberHooker<*>.Handle> = runCatching {
+        requireNotNull(
+            douyin.homeTabDataSourceDefault.selfClass
+        ) {
+            "selfClass is null"
+        }.resolveMethod(
+            douyin.homeTabDataSourceDefault.getShowingBottomTabIds()
+        ).intercept {
+            run(pruneBottomTabIds)
+        }.apply {
+            onCallbackFailure { _, throwable ->
+                YLog.error("$TAG: failed to remove blocklisted ids from default bottom tab", throwable)
+            }
+        }
+    }
+}
