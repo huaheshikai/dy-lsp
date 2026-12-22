@@ -51,9 +51,10 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private const val RETROFIT_RESPONSE_CLASS = "com.bytedance.retrofit2.client.Response"
     private const val TYPED_INPUT_CLASS = "com.bytedance.retrofit2.mime.TypedInput"
 
-    // 抖音 41.5.0 实测验证的处理器类名
+    // 抖音 41.5.0 实测验证的处理器与同步转换类名
     private const val RECALL_CMD_PROCESSOR_4150 = "X.1bEZ"
     private const val UPDATE_EXT_CMD_PROCESSOR_4150 = "X.1bEi"
+    private const val CONVERT_UTILS_4150 = "X.1bFo"
 
     private const val EXT_PREVENT_MARK = "dy_anti_recall"
     private const val RECALL_HIDED_KEYWORD = "Recall Content Hided"
@@ -105,6 +106,9 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     override fun onHook() {
         installCommandProcessorAntiRecallHooks().onFailure {
             YLog.error("$TAG: failed to install command processor anti-recall hooks", it)
+        }
+        installConvertUtilsSyncProtectionHooks().onFailure {
+            YLog.error("$TAG: failed to install convert utils sync protection hooks", it)
         }
         installMessageFallbackHooks().onFailure {
             YLog.error("$TAG: failed to install message fallback anti-recall hooks", it)
@@ -205,6 +209,57 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             }
             YLog.info("$TAG: hooked UpdateMessageExtCmdProcessor (${updateProcCls.name})")
         }
+    }
+
+    /**
+     * 后台切回前台批量拉取同步防覆盖（ConvertUtils: X.1bFo）：
+     * 当抖音挂在后台期间对方撤回消息，切回前台时 IM SDK 会走批量拉取同步并调用 ConvertUtils 将服务端返回的
+     * MessageBody（含 s:is_recalled / Recall Content Hided / a:s_rip_media）覆盖到本地已有 Message 上。
+     * 拦截所有 (..., Message, MessageBody, ...) -> Message 转换方法：只要本地已有原消息，直接原样返回 localMsg。
+     */
+    private fun installConvertUtilsSyncProtectionHooks(): Result<Unit> = runCatching {
+        val loader = targetClassLoader ?: return@runCatching
+        val convertCls = CONVERT_UTILS_4150.toClassOrNull(loader) ?: return@runCatching
+        val messageCls = MESSAGE_CLASS.toClassOrNull(loader) ?: return@runCatching
+        val msgBodyCls = MESSAGE_BODY_CLASS.toClassOrNull(loader) ?: return@runCatching
+
+        var hookedCount = 0
+        convertCls.declaredMethods
+            .filter { m ->
+                m.returnType == messageCls &&
+                    m.parameterTypes.contains(messageCls) &&
+                    m.parameterTypes.contains(msgBodyCls)
+            }
+            .forEach { method ->
+                val msgIndex = method.parameterTypes.indexOf(messageCls)
+                val bodyIndex = method.parameterTypes.indexOf(msgBodyCls)
+                val paramTypes = method.parameterTypes
+
+                convertCls.resolve().firstMethodOrNull {
+                    name = method.name
+                    parameters(*paramTypes)
+                }?.intercept {
+                    val localMsg = args.getOrNull(msgIndex)
+                    val svrBody = args.getOrNull(bodyIndex)
+                    if (localMsg != null && svrBody != null) {
+                        val hitType = detectBlockedCommandPayload(null, svrBody)
+                        val isHided = hitType == HitType.NONE &&
+                            ConfigManager.message.antiRecallEnabled.value &&
+                            runCatching { svrBody.toString().contains(RECALL_HIDED_KEYWORD) }.getOrDefault(false)
+
+                        if (shouldDropByHitType(hitType) || isHided) {
+                            YLog.info("$TAG: preserved localMsg in ConvertUtils.${method.name}() hitType=$hitType isHided=$isHided")
+                            if (hitType == HitType.RECALL || isHided) {
+                                showRecallToastDebounced()
+                            }
+                            return@intercept localMsg
+                        }
+                    }
+                    proceed()
+                }
+                hookedCount++
+            }
+        YLog.info("$TAG: hooked $hookedCount ConvertUtils sync-protection methods on ${convertCls.name}")
     }
 
     /**
