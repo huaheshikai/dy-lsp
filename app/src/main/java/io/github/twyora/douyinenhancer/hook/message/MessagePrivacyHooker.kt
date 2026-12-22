@@ -3,6 +3,7 @@ package io.github.twyora.douyinenhancer.hook.message
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.widget.Toast
@@ -56,6 +57,9 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private const val UPDATE_EXT_CMD_PROCESSOR_4150 = "X.1bEi"
     private const val CONVERT_UTILS_4150 = "X.1bFo"
     private const val ONCE_VIEW_MANAGER_4150 = "X.0iJI"
+    private const val ONCE_VIEW_PIC_VH_CLASS = "com.ss.android.ugc.aweme.im.sdk.msgdetail.feed.IMOnceViewPictureFeedViewHolder"
+    private const val ONCE_VIEW_VIDEO_VH_CLASS = "com.ss.android.ugc.aweme.im.sdk.msgdetail.feed.IMOnceViewVideoFeedViewHolder"
+    private const val BASE_CONTENT_CLASS = "com.ss.android.ugc.aweme.im.sdk.chat.model.BaseContent"
 
     private const val EXT_PREVENT_MARK = "dy_anti_recall"
     private const val RECALL_HIDED_KEYWORD = "Recall Content Hided"
@@ -623,7 +627,82 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             proceed()
         }
 
+        // 4. 恢复闪照/闪视频浏览页的抖音原生下载按钮与长按保存权限
+        if (messageCls != null) {
+            val baseContentCls = BASE_CONTENT_CLASS.toClassOrNull(loader)
+            ONCE_VIEW_PIC_VH_CLASS.toClassOrNull(loader)?.let { picVhCls ->
+                listOf("LJ", "LJJIJL", "LJJIZ").forEach { boolMethod ->
+                    picVhCls.resolve().firstMethodOrNull {
+                        name = boolMethod
+                        emptyParameters()
+                    }?.intercept {
+                        if (isUnlockOnceViewOn) return@intercept true
+                        proceed()
+                    }
+                }
+                if (baseContentCls != null) {
+                    picVhCls.resolve().firstMethodOrNull {
+                        name = "LIZIZ"
+                        parameters(messageCls, baseContentCls)
+                    }?.intercept {
+                        val res = proceed()
+                        if (isUnlockOnceViewOn) {
+                            restoreStoryDetailActionButtons(instance)
+                        }
+                        res
+                    }
+                }
+                YLog.info("$TAG: hooked IMOnceViewPictureFeedViewHolder native download button")
+            }
+
+            ONCE_VIEW_VIDEO_VH_CLASS.toClassOrNull(loader)?.let { videoVhCls ->
+                videoVhCls.resolve().firstMethodOrNull {
+                    name = "LJJJJ"
+                    emptyParameters()
+                }?.intercept {
+                    if (isUnlockOnceViewOn) return@intercept true
+                    proceed()
+                }
+                if (baseContentCls != null) {
+                    videoVhCls.resolve().firstMethodOrNull {
+                        name = "LIZIZ"
+                        parameters(messageCls, baseContentCls)
+                    }?.intercept {
+                        val res = proceed()
+                        if (isUnlockOnceViewOn) {
+                            restoreStoryDetailActionButtons(instance)
+                        }
+                        res
+                    }
+                }
+                YLog.info("$TAG: hooked IMOnceViewVideoFeedViewHolder native download button")
+            }
+        }
+
         YLog.info("$TAG: unlock once-view media hooks installed")
+    }
+
+    private fun restoreStoryDetailActionButtons(viewHolder: Any) {
+        runCatching {
+            val actionView = findFieldInHierarchy(viewHolder.javaClass, "s")?.get(viewHolder) ?: return
+            listOf("b", "d").forEach { fieldName ->
+                val btn = findFieldInHierarchy(actionView.javaClass, fieldName)?.get(actionView) as? View
+                if (btn != null && btn.visibility != View.VISIBLE) {
+                    btn.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun findFieldInHierarchy(cls: Class<*>, name: String): Field? {
+        var cur: Class<*>? = cls
+        while (cur != null && cur != Any::class.java) {
+            runCatching {
+                return cur.getDeclaredField(name).apply { isAccessible = true }
+            }
+            cur = cur.superclass
+        }
+        return null
     }
 
     private fun installDisableReadReceiptHook(): Result<Unit> = runCatching {
