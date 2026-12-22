@@ -103,6 +103,78 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     @Volatile
     private var targetApplication: Application? = null
 
+    // 热路径内存配置缓存：避免在聊天列表主线程高频调用 getExt()/isRecalled() 时产生数千次跨进程 IPC 卡顿
+    @Volatile
+    private var lastConfigSyncMs: Long = 0L
+
+    @Volatile
+    private var cachedAntiRecall: Boolean = true
+
+    @Volatile
+    private var cachedIncludeSelf: Boolean = false
+
+    @Volatile
+    private var cachedShowToast: Boolean = true
+
+    @Volatile
+    private var cachedUnlockOnceView: Boolean = true
+
+    @Volatile
+    private var cachedDisableReadReceipt: Boolean = false
+
+    @Volatile
+    private var cachedDisableTyping: Boolean = false
+
+    private const val CONFIG_CACHE_TTL_MS = 2000L
+
+    private fun refreshConfigIfNeeded() {
+        val now = System.currentTimeMillis()
+        if (now - lastConfigSyncMs < CONFIG_CACHE_TTL_MS) return
+        lastConfigSyncMs = now
+        cachedAntiRecall = ConfigManager.message.antiRecallEnabled.value
+        cachedIncludeSelf = ConfigManager.message.antiRecallIncludeSelf.value
+        cachedShowToast = ConfigManager.message.antiRecallShowToast.value
+        cachedUnlockOnceView = ConfigManager.message.unlockOnceViewMedia.value
+        cachedDisableReadReceipt = ConfigManager.message.disableReadReceipt.value
+        cachedDisableTyping = ConfigManager.message.disableTypingStatus.value
+    }
+
+    private val isAntiRecallOn: Boolean
+        get() {
+            refreshConfigIfNeeded()
+            return cachedAntiRecall
+        }
+
+    private val isIncludeSelfOn: Boolean
+        get() {
+            refreshConfigIfNeeded()
+            return cachedIncludeSelf
+        }
+
+    private val isShowToastOn: Boolean
+        get() {
+            refreshConfigIfNeeded()
+            return cachedShowToast
+        }
+
+    private val isUnlockOnceViewOn: Boolean
+        get() {
+            refreshConfigIfNeeded()
+            return cachedUnlockOnceView
+        }
+
+    private val isDisableReadReceiptOn: Boolean
+        get() {
+            refreshConfigIfNeeded()
+            return cachedDisableReadReceipt
+        }
+
+    private val isDisableTypingOn: Boolean
+        get() {
+            refreshConfigIfNeeded()
+            return cachedDisableTyping
+        }
+
     fun init(application: Application) {
         targetApplication = application
     }
@@ -149,7 +221,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             }?.let { methodResolver ->
                 val retType = methodResolver.self.returnType
                 methodResolver.intercept {
-                    if (ConfigManager.message.antiRecallEnabled.value) {
+                    if (isAntiRecallOn) {
                         YLog.info("$TAG: dropped RecallMsgCmdProcessor.f() at source")
                         showRecallToastDebounced()
                         return@intercept createEmptyCmdResult(retType)
@@ -163,7 +235,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                     name = "M1"
                     parameters(preSaveCls, msgBodyCls, cmdMsgCls)
                 }?.intercept {
-                    if (ConfigManager.message.antiRecallEnabled.value) {
+                    if (isAntiRecallOn) {
                         YLog.info("$TAG: dropped RecallMsgCmdProcessor.M1() at source")
                         showRecallToastDebounced()
                         return@intercept args.firstOrNull()
@@ -182,6 +254,9 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             }?.let { methodResolver ->
                 val retType = methodResolver.self.returnType
                 methodResolver.intercept {
+                    if (!isAntiRecallOn && !isUnlockOnceViewOn) {
+                        return@intercept proceed()
+                    }
                     val cmdMsg = args.getOrNull(1)
                     val msgBody = args.getOrNull(2)
                     val hitType = detectBlockedCommandPayload(cmdMsg, msgBody)
@@ -201,6 +276,9 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                     name = "M1"
                     parameters(preSaveCls, msgBodyCls, cmdMsgCls)
                 }?.intercept {
+                    if (!isAntiRecallOn && !isUnlockOnceViewOn) {
+                        return@intercept proceed()
+                    }
                     val msgBody = args.getOrNull(1)
                     val cmdMsg = args.getOrNull(2)
                     val hitType = detectBlockedCommandPayload(cmdMsg, msgBody)
@@ -246,12 +324,15 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                     name = method.name
                     parameters(*paramTypes)
                 }?.intercept {
+                    if (!isAntiRecallOn && !isUnlockOnceViewOn) {
+                        return@intercept proceed()
+                    }
                     val localMsg = args.getOrNull(msgIndex)
                     val svrBody = args.getOrNull(bodyIndex)
                     if (localMsg != null && svrBody != null) {
                         val hitType = detectBlockedCommandPayload(null, svrBody)
                         val isHided = hitType == HitType.NONE &&
-                            ConfigManager.message.antiRecallEnabled.value &&
+                            isAntiRecallOn &&
                             runCatching { svrBody.toString().contains(RECALL_HIDED_KEYWORD) }.getOrDefault(false)
 
                         if (shouldDropByHitType(hitType) || isHided) {
@@ -280,21 +361,21 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         val contentField = findFieldOrNull(messageClass, "content")
         val isSelfMethod = findMethodOrNull(messageClass, "isSelf")
 
-        // 1. Message.isRecalled()
+        // 1. Message.isRecalled()（极速短路：非撤回消息零反射、零 IPC）
         messageClass.resolve().firstMethod {
             name = "isRecalled"
             emptyParameters()
         }.intercept {
             val original = proceed() as? Boolean ?: false
-            if (!ConfigManager.message.antiRecallEnabled.value) {
+            if (!original || !isAntiRecallOn) {
                 return@intercept original
             }
-            if (!ConfigManager.message.antiRecallIncludeSelf.value && isSelfMessage(instance, isSelfMethod)) {
-                return@intercept original
+            if (!isIncludeSelfOn && isSelfMessage(instance, isSelfMethod)) {
+                return@intercept true
             }
             val content = readStringField(instance, contentField)
             if (content != null && content.contains(RECALL_HIDED_KEYWORD)) {
-                return@intercept original
+                return@intercept true
             }
             val ext = readExtField(instance, extField)
             if (ext != null && stripBlockedKeys(ext)) {
@@ -304,18 +385,23 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             false
         }
 
-        // 2. Message.getExt()
+        // 2. Message.getExt()（极速短路：仅当 Map 非空且真的命中受控键时才触发反射检查）
         messageClass.resolve().firstMethodOrNull {
             name = "getExt"
             emptyParameters()
         }?.intercept {
             @Suppress("UNCHECKED_CAST")
             val ext = proceed() as? MutableMap<String, String> ?: return@intercept null
-            if (ConfigManager.message.antiRecallEnabled.value || ConfigManager.message.unlockOnceViewMedia.value) {
+            if (ext.isEmpty()) return@intercept ext
+            val antiRecall = isAntiRecallOn
+            val unlockOnce = isUnlockOnceViewOn
+            if (!antiRecall && !unlockOnce) return@intercept ext
+
+            if (hasAnyActiveBlockedKey(ext, antiRecall, unlockOnce)) {
                 val content = readStringField(instance, contentField)
                 val skip = content != null && content.contains(RECALL_HIDED_KEYWORD)
-                if (!skip && (ConfigManager.message.antiRecallIncludeSelf.value || !isSelfMessage(instance, isSelfMethod))) {
-                    if (stripBlockedKeys(ext)) {
+                if (!skip && (isIncludeSelfOn || !isSelfMessage(instance, isSelfMethod))) {
+                    if (stripBlockedKeysFast(ext, antiRecall, unlockOnce)) {
                         ext[EXT_PREVENT_MARK] = "true"
                         readExtField(instance, localExtField)?.put(EXT_PREVENT_MARK, "true")
                     }
@@ -324,16 +410,16 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             ext
         }
 
-        // 3. Message.getExtValue(String)
+        // 3. Message.getExtValue(String)（先查 O(1) key 集合，普通 key 零开销直接放行）
         messageClass.resolve().firstMethodOrNull {
             name = "getExtValue"
             parameters(String::class)
         }?.intercept {
             val key = args.firstOrNull() as? String
-            if (key != null && isKeyBlockedByConfig(key)) {
+            if (key != null && key in BLOCKED_EXT_KEYS && isKeyBlockedByConfig(key)) {
                 val content = readStringField(instance, contentField)
                 if (content == null || !content.contains(RECALL_HIDED_KEYWORD)) {
-                    if (ConfigManager.message.antiRecallIncludeSelf.value || !isSelfMessage(instance, isSelfMethod)) {
+                    if (isIncludeSelfOn || !isSelfMessage(instance, isSelfMethod)) {
                         return@intercept null
                     }
                 }
@@ -346,11 +432,11 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             name = "onRecallMessage"
             parameters(messageClass)
         }?.intercept {
-            val message = args.firstOrNull() ?: return@intercept proceed()
-            if (!ConfigManager.message.antiRecallEnabled.value) {
+            if (!isAntiRecallOn) {
                 return@intercept proceed()
             }
-            if (!ConfigManager.message.antiRecallIncludeSelf.value && isSelfMessage(message, isSelfMethod)) {
+            val message = args.firstOrNull() ?: return@intercept proceed()
+            if (!isIncludeSelfOn && isSelfMessage(message, isSelfMethod)) {
                 return@intercept proceed()
             }
             val content = readStringField(message, contentField)
@@ -383,7 +469,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                     name = "LJI"
                     parameters(messageCls)
                 }?.intercept {
-                    if (ConfigManager.message.unlockOnceViewMedia.value) {
+                    if (isUnlockOnceViewOn) {
                         YLog.info("$TAG: blocked OnceViewManager.LJI() (mark viewed + server report)")
                         return@intercept null
                     }
@@ -395,7 +481,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                     parameters(messageCls, Boolean::class)
                 }?.intercept {
                     val markDone = args.getOrNull(1) as? Boolean ?: false
-                    if (ConfigManager.message.unlockOnceViewMedia.value && markDone) {
+                    if (isUnlockOnceViewOn && markDone) {
                         YLog.info("$TAG: blocked OnceViewManager.LJII(true) (a:once_view_local_done)")
                         return@intercept null
                     }
@@ -406,7 +492,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                     name = "LIZJ"
                     parameters(messageCls)
                 }?.intercept {
-                    if (ConfigManager.message.unlockOnceViewMedia.value) {
+                    if (isUnlockOnceViewOn) {
                         return@intercept 0
                     }
                     proceed()
@@ -416,7 +502,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                     name = "LJ"
                     parameters(messageCls)
                 }?.intercept {
-                    if (ConfigManager.message.unlockOnceViewMedia.value) {
+                    if (isUnlockOnceViewOn) {
                         return@intercept false
                     }
                     proceed()
@@ -424,15 +510,16 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                 YLog.info("$TAG: hooked OnceViewManager (${onceMgrCls.name}) LJI/LJII/LIZJ/LJ")
             }
 
-            // 同步清理 Message.getLocalExt() / getLocalExtValue() 中的 a:once_view_local_done
+            // 同步清理 Message.getLocalExt() / getLocalExtValue() 中的 a:once_view_local_done（极速短路）
             messageCls.resolve().firstMethodOrNull {
                 name = "getLocalExt"
                 emptyParameters()
             }?.intercept {
                 @Suppress("UNCHECKED_CAST")
                 val localExt = proceed() as? MutableMap<String, String> ?: return@intercept null
-                if (ConfigManager.message.unlockOnceViewMedia.value) {
-                    ONCE_VIEW_LOCAL_EXT_KEYS.forEach { localExt.remove(it) }
+                if (!localExt.isEmpty() && isUnlockOnceViewOn) {
+                    if (localExt.containsKey("a:once_view_local_done")) localExt.remove("a:once_view_local_done")
+                    if (localExt.containsKey("a:once_ref_msg_recall")) localExt.remove("a:once_ref_msg_recall")
                 }
                 localExt
             }
@@ -442,7 +529,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                 parameters(String::class)
             }?.intercept {
                 val key = args.firstOrNull() as? String
-                if (ConfigManager.message.unlockOnceViewMedia.value && key != null && key in ONCE_VIEW_LOCAL_EXT_KEYS) {
+                if (key != null && key in ONCE_VIEW_LOCAL_EXT_KEYS && isUnlockOnceViewOn) {
                     return@intercept null
                 }
                 proceed()
@@ -463,7 +550,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                         parameters(readMethod.parameterTypes[0])
                     }?.intercept {
                         val obj = proceed()
-                        if (obj != null && ConfigManager.message.unlockOnceViewMedia.value && contentCls.isInstance(obj)) {
+                        if (obj != null && isUnlockOnceViewOn && contentCls.isInstance(obj)) {
                             runCatching {
                                 if (isOnceViewField.getBoolean(obj)) {
                                     isOnceViewField.setBoolean(obj, false)
@@ -482,10 +569,12 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             callCls.resolve().firstMethodOrNull {
                 name = "enqueue"
             }?.intercept {
-                val blockedUrl = getBlockedReadOnceUrl(instance, requestMethod)
-                if (ConfigManager.message.unlockOnceViewMedia.value && blockedUrl != null) {
-                    YLog.info("$TAG: blocked read_once enqueue report: $blockedUrl")
-                    return@intercept null
+                if (isUnlockOnceViewOn) {
+                    val blockedUrl = getBlockedReadOnceUrl(instance, requestMethod)
+                    if (blockedUrl != null) {
+                        YLog.info("$TAG: blocked read_once enqueue report: $blockedUrl")
+                        return@intercept null
+                    }
                 }
                 proceed()
             }
@@ -493,14 +582,16 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                 name = "execute"
                 emptyParameters()
             }?.intercept {
-                val blockedUrl = getBlockedReadOnceUrl(instance, requestMethod)
-                if (ConfigManager.message.unlockOnceViewMedia.value && blockedUrl != null) {
-                    val stubResponse = createBlockedSsResponse(loader, blockedUrl)
-                    if (stubResponse != null) {
-                        YLog.info("$TAG: blocked read_once execute report cleanly: $blockedUrl")
-                        return@intercept stubResponse
+                if (isUnlockOnceViewOn) {
+                    val blockedUrl = getBlockedReadOnceUrl(instance, requestMethod)
+                    if (blockedUrl != null) {
+                        val stubResponse = createBlockedSsResponse(loader, blockedUrl)
+                        if (stubResponse != null) {
+                            YLog.info("$TAG: blocked read_once execute report cleanly: $blockedUrl")
+                            return@intercept stubResponse
+                        }
+                        YLog.warn("$TAG: failed to construct stub SsResponse for $blockedUrl")
                     }
-                    YLog.warn("$TAG: failed to construct stub SsResponse for $blockedUrl")
                 }
                 proceed()
             }
@@ -511,13 +602,11 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             name = "setFlags"
             parameters(Int::class, Int::class)
         }?.intercept {
-            if (ConfigManager.message.unlockOnceViewMedia.value) {
-                val flags = args.getOrNull(0) as? Int
-                val mask = args.getOrNull(1) as? Int
-                if (flags != null && mask != null && (flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) {
-                    val newFlags = flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
-                    return@intercept proceed(arrayOf(newFlags, mask))
-                }
+            val flags = args.getOrNull(0) as? Int
+            val mask = args.getOrNull(1) as? Int
+            if (flags != null && mask != null && (flags and WindowManager.LayoutParams.FLAG_SECURE) != 0 && isUnlockOnceViewOn) {
+                val newFlags = flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
+                return@intercept proceed(arrayOf(newFlags, mask))
             }
             proceed()
         }
@@ -526,12 +615,10 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             name = "addFlags"
             parameters(Int::class)
         }?.intercept {
-            if (ConfigManager.message.unlockOnceViewMedia.value) {
-                val flags = args.firstOrNull() as? Int
-                if (flags != null && (flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) {
-                    val newFlags = flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
-                    return@intercept proceed(arrayOf(newFlags))
-                }
+            val flags = args.firstOrNull() as? Int
+            if (flags != null && (flags and WindowManager.LayoutParams.FLAG_SECURE) != 0 && isUnlockOnceViewOn) {
+                val newFlags = flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
+                return@intercept proceed(arrayOf(newFlags))
             }
             proceed()
         }
@@ -546,7 +633,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             name = "markConversationRead"
             parameters(String::class)
         }?.intercept {
-            if (ConfigManager.message.disableReadReceipt.value) {
+            if (isDisableReadReceiptOn) {
                 return@intercept null
             }
             proceed()
@@ -555,7 +642,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             name = "markConversationRead"
             parameters(String::class, Long::class)
         }?.intercept {
-            if (ConfigManager.message.disableReadReceipt.value) {
+            if (isDisableReadReceiptOn) {
                 return@intercept null
             }
             proceed()
@@ -578,7 +665,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                         name = "enableSendInputStatus"
                         emptyParameters()
                     }?.intercept {
-                        if (ConfigManager.message.disableTypingStatus.value) {
+                        if (isDisableTypingOn) {
                             return@intercept false
                         }
                         proceed()
@@ -612,8 +699,8 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     }
 
     private fun shouldDropByHitType(hitType: HitType): Boolean = when (hitType) {
-        HitType.RECALL -> ConfigManager.message.antiRecallEnabled.value
-        HitType.ONCE_VIEW_DESTROY -> ConfigManager.message.unlockOnceViewMedia.value || ConfigManager.message.antiRecallEnabled.value
+        HitType.RECALL -> isAntiRecallOn
+        HitType.ONCE_VIEW_DESTROY -> isUnlockOnceViewOn || isAntiRecallOn
         HitType.NONE -> false
     }
 
@@ -622,25 +709,50 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     }.getOrNull()
 
     private fun isKeyBlockedByConfig(key: String): Boolean {
-        if (key in RECALL_EXT_KEYS && ConfigManager.message.antiRecallEnabled.value) return true
-        if (key in ONCE_VIEW_DESTROY_EXT_KEYS &&
-            (ConfigManager.message.unlockOnceViewMedia.value || ConfigManager.message.antiRecallEnabled.value)
-        ) {
-            return true
+        if (key in RECALL_EXT_KEYS && isAntiRecallOn) return true
+        if (key in ONCE_VIEW_DESTROY_EXT_KEYS && (isUnlockOnceViewOn || isAntiRecallOn)) return true
+        return false
+    }
+
+    private fun hasAnyActiveBlockedKey(
+        map: Map<String, String>,
+        antiRecall: Boolean,
+        unlockOnce: Boolean
+    ): Boolean {
+        if (antiRecall) {
+            for (key in RECALL_EXT_KEYS) {
+                if (map.containsKey(key)) return true
+            }
+        }
+        if (unlockOnce || antiRecall) {
+            for (key in ONCE_VIEW_DESTROY_EXT_KEYS) {
+                if (map.containsKey(key)) return true
+            }
         }
         return false
     }
 
-    private fun stripBlockedKeys(map: MutableMap<String, String>): Boolean {
+    private fun stripBlockedKeysFast(
+        map: MutableMap<String, String>,
+        antiRecall: Boolean,
+        unlockOnce: Boolean
+    ): Boolean {
         var matched = false
-        for (key in BLOCKED_EXT_KEYS) {
-            if (isKeyBlockedByConfig(key) && map.containsKey(key)) {
-                map.remove(key)
-                matched = true
+        if (antiRecall) {
+            for (key in RECALL_EXT_KEYS) {
+                if (map.remove(key) != null) matched = true
+            }
+        }
+        if (unlockOnce || antiRecall) {
+            for (key in ONCE_VIEW_DESTROY_EXT_KEYS) {
+                if (map.remove(key) != null) matched = true
             }
         }
         return matched
     }
+
+    private fun stripBlockedKeys(map: MutableMap<String, String>): Boolean =
+        stripBlockedKeysFast(map, isAntiRecallOn, isUnlockOnceViewOn)
 
     private fun getBlockedReadOnceUrl(callObj: Any, requestMethod: Method?): String? = runCatching {
         val request = requestMethod?.invoke(callObj) ?: return@runCatching null
@@ -687,7 +799,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     }.getOrDefault(false)
 
     private fun showRecallToastDebounced() {
-        if (!ConfigManager.message.antiRecallShowToast.value) return
+        if (!isShowToastOn) return
         val now = System.currentTimeMillis()
         if (now - lastToastTimeMs < 1500L) return
         lastToastTimeMs = now
