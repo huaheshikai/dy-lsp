@@ -13,6 +13,7 @@ class MessageConfigProvider(
     val antiRecallIncludeSelf = configItem("msg_anti_recall_include_self", false)
     val antiRecallAppendTag = configItem("msg_anti_recall_append_tag", true)
     val antiRecallShowToast = configItem("msg_anti_recall_show_toast", true)
+    val unlockOnceViewMedia = configItem("msg_unlock_once_view_media", true)
     val disableReadReceipt = configItem("msg_disable_read_receipt", false)
     val disableTypingStatus = configItem("msg_disable_typing_status", false)
 }

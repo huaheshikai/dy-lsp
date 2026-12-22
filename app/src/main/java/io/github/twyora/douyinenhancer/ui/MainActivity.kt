@@ -605,6 +605,9 @@ class MainActivity : ComponentActivity() {
                 onAntiRecallShowToastChange = {
                     vm.setAntiRecallShowToast(it)
                 },
+                onUnlockOnceViewMediaChange = {
+                    vm.setUnlockOnceViewMedia(it)
+                },
                 onDisableReadReceiptChange = {
                     vm.setDisableReadReceipt(it)
                 },

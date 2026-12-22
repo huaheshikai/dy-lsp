@@ -14,6 +14,8 @@
     <string name="pref_msg_anti_recall_append_tag_summary">Append a recalled marker to intercepted text messages</string>
     <string name="pref_msg_anti_recall_show_toast_title">Show Toast on Intercepted Recall</string>
     <string name="pref_msg_anti_recall_show_toast_summary">Display a brief toast notification when a recall is intercepted</string>
+    <string name="pref_msg_unlock_once_view_media_title">Unlock View-Once Photos &amp; Videos</string>
+    <string name="pref_msg_unlock_once_view_media_summary">Block read-once destroy reports to allow re-viewing, saving, and screenshots</string>
     <string name="pref_msg_disable_read_receipt_title">Disable Read Receipts</string>
     <string name="pref_msg_disable_read_receipt_summary">Prevent reporting conversation read status to others</string>
     <string name="pref_msg_disable_typing_status_title">Disable Typing Indicator</string>

@@ -3,6 +3,8 @@ package io.github.twyora.douyinenhancer.hook.message
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import android.view.Window
+import android.view.WindowManager
 import android.widget.Toast
 import com.highcapable.kavaref.KavaRef.Companion.resolve
 import com.highcapable.yukihookapi.extension.kavaref.intercept
@@ -12,6 +14,7 @@ import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
 import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
 import io.github.twyora.douyinenhancer.utils.Reflect.toClass
 import io.github.twyora.douyinenhancer.utils.Reflect.toClassOrNull
+import java.io.IOException
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
@@ -47,6 +50,18 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private const val GLOBAL_MSG_OBSERVER_CLASS = "com.ss.android.ugc.aweme.im.sdk.chat.GlobalMsgObserver"
     private const val CONVERSATION_LIST_MODEL_CLASS = "com.bytedance.im.core.model.ConversationListModel"
     private const val IM_SDK_CONTEXT_CLASS = "com.bytedance.im.core.mi.IMSdkContext"
+    private const val SS_HTTP_CALL_CLASS = "com.bytedance.retrofit2.SsHttpCall"
+
+    private val ONCE_VIEW_CONTENT_CLASSES = listOf(
+        "com.ss.android.ugc.aweme.im.sdk.chat.model.StoryPictureContent",
+        "com.ss.android.ugc.aweme.im.sdk.chat.model.StoryVideoContent",
+        "com.ss.android.ugc.aweme.im.sdk.chat.model.TextContent"
+    )
+
+    private val BLOCKED_READ_ONCE_PATHS = listOf(
+        "/im/read_once/has_read",
+        "/im/read_once/mark"
+    )
 
     private const val EXT_PREVENT_MARK = "dy_anti_recall"
     private const val RECALL_HIDED_KEYWORD = "Recall Content Hided"
@@ -89,6 +104,9 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     override fun onHook() {
         installMessageAntiRecallHooks().onFailure {
             YLog.error("$TAG: failed to install message anti-recall hooks", it)
+        }
+        installUnlockOnceViewMediaHooks().onFailure {
+            YLog.error("$TAG: failed to install unlock once-view media hooks", it)
         }
         installDisableReadReceiptHook().onFailure {
             YLog.error("$TAG: failed to install disable read receipt hook", it)
@@ -420,6 +438,101 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
 
         YLog.info("$TAG: full-pipeline message anti-recall & content-preservation hooks installed")
     }
+
+    private fun installUnlockOnceViewMediaHooks(): Result<Unit> = runCatching {
+        val loader = targetClassLoader ?: return@runCatching
+
+        // 1. 解除 StoryPictureContent / StoryVideoContent / TextContent 的 isOnceView 标记
+        //    使其作为普通私信图片/视频打开：支持多次查看、原生保存到相册、不触发一次性销毁流程
+        ONCE_VIEW_CONTENT_CLASSES.forEach { contentClsName ->
+            val contentCls = contentClsName.toClassOrNull(loader) ?: return@forEach
+            val isOnceViewField = findFieldOrNull(contentCls, "isOnceView") ?: return@forEach
+            val adapterCls = "$contentClsName\$GsonTypeAdapter".toClassOrNull(loader) ?: return@forEach
+
+            adapterCls.declaredMethods
+                .filter { it.name == "read" && it.parameterTypes.size == 1 }
+                .forEach { readMethod ->
+                    adapterCls.resolve().firstMethodOrNull {
+                        name = readMethod.name
+                        parameters(readMethod.parameterTypes[0])
+                    }?.intercept {
+                        val obj = proceed()
+                        if (obj != null && ConfigManager.message.unlockOnceViewMedia.value && contentCls.isInstance(obj)) {
+                            runCatching {
+                                if (isOnceViewField.getBoolean(obj)) {
+                                    isOnceViewField.setBoolean(obj, false)
+                                    YLog.debug("$TAG: cleared isOnceView on ${contentCls.simpleName}")
+                                }
+                            }
+                        }
+                        obj
+                    }
+                }
+        }
+
+        // 2. 拦截 /im/read_once/has_read 与 /im/read_once/mark 上报，防止服务端标记已读并撤回
+        SS_HTTP_CALL_CLASS.toClassOrNull(loader)?.let { callCls ->
+            val requestMethod = findMethodOrNull(callCls, "request")
+            callCls.resolve().firstMethodOrNull {
+                name = "enqueue"
+            }?.intercept {
+                if (ConfigManager.message.unlockOnceViewMedia.value && isBlockedReadOnceCall(instance, requestMethod)) {
+                    YLog.info("$TAG: blocked read_once enqueue report")
+                    return@intercept null
+                }
+                proceed()
+            }
+            callCls.resolve().firstMethodOrNull {
+                name = "execute"
+                emptyParameters()
+            }?.intercept {
+                if (ConfigManager.message.unlockOnceViewMedia.value && isBlockedReadOnceCall(instance, requestMethod)) {
+                    YLog.info("$TAG: blocked read_once execute report")
+                    throw IOException("Blocked read_once destroy report")
+                }
+                proceed()
+            }
+        }
+
+        // 3. 清除 FLAG_SECURE，允许浏览仅看一次照片/视频时自由截屏与录屏
+        Window::class.java.resolve().firstMethodOrNull {
+            name = "setFlags"
+            parameters(Int::class, Int::class)
+        }?.intercept {
+            if (ConfigManager.message.unlockOnceViewMedia.value) {
+                val flags = args.getOrNull(0) as? Int
+                val mask = args.getOrNull(1) as? Int
+                if (flags != null && mask != null && (flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                    val newFlags = flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
+                    return@intercept proceed(arrayOf(newFlags, mask))
+                }
+            }
+            proceed()
+        }
+
+        Window::class.java.resolve().firstMethodOrNull {
+            name = "addFlags"
+            parameters(Int::class)
+        }?.intercept {
+            if (ConfigManager.message.unlockOnceViewMedia.value) {
+                val flags = args.firstOrNull() as? Int
+                if (flags != null && (flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                    val newFlags = flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
+                    return@intercept proceed(arrayOf(newFlags))
+                }
+            }
+            proceed()
+        }
+
+        YLog.info("$TAG: unlock once-view media hooks installed")
+    }
+
+    private fun isBlockedReadOnceCall(callObj: Any, requestMethod: Method?): Boolean = runCatching {
+        val request = requestMethod?.invoke(callObj) ?: return@runCatching false
+        val getUrlMethod = findMethodOrNull(request.javaClass, "getUrl") ?: return@runCatching false
+        val url = getUrlMethod.invoke(request) as? String ?: return@runCatching false
+        BLOCKED_READ_ONCE_PATHS.any { url.contains(it) }
+    }.getOrDefault(false)
 
     private fun installDisableReadReceiptHook(): Result<Unit> = runCatching {
         val loader = targetClassLoader ?: return@runCatching

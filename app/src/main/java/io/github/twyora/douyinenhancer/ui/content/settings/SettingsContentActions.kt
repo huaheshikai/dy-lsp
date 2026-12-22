@@ -58,6 +58,7 @@ class SettingsContentMessageActions(
     val onAntiRecallIncludeSelfChange: (Boolean) -> Unit,
     val onAntiRecallAppendTagChange: (Boolean) -> Unit,
     val onAntiRecallShowToastChange: (Boolean) -> Unit,
+    val onUnlockOnceViewMediaChange: (Boolean) -> Unit,
     val onDisableReadReceiptChange: (Boolean) -> Unit,
     val onDisableTypingStatusChange: (Boolean) -> Unit
 )

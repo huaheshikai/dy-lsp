@@ -84,6 +84,14 @@ fun SettingsContentMessageSection(
         }
 
         SwitchPreferenceItem(
+            title = stringResource(R.string.pref_msg_unlock_once_view_media_title),
+            summary = stringResource(R.string.pref_msg_unlock_once_view_media_summary),
+            checked = messageState.unlockOnceViewMedia
+        ) {
+            messageActions.onUnlockOnceViewMediaChange(it)
+        }
+
+        SwitchPreferenceItem(
             title = stringResource(R.string.pref_msg_disable_read_receipt_title),
             summary = stringResource(R.string.pref_msg_disable_read_receipt_summary),
             checked = messageState.disableReadReceipt
@@ -434,6 +442,7 @@ fun SettingsContentPreview() {
                 antiRecallIncludeSelf = false,
                 antiRecallAppendTag = true,
                 antiRecallShowToast = true,
+                unlockOnceViewMedia = true,
                 disableReadReceipt = false,
                 disableTypingStatus = false
             ),
@@ -469,6 +478,7 @@ fun SettingsContentPreview() {
                 onAntiRecallIncludeSelfChange = {},
                 onAntiRecallAppendTagChange = {},
                 onAntiRecallShowToastChange = {},
+                onUnlockOnceViewMediaChange = {},
                 onDisableReadReceiptChange = {},
                 onDisableTypingStatusChange = {}
             ),

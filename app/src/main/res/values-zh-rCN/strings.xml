@@ -15,6 +15,8 @@
     <string name="pref_msg_anti_recall_append_tag_summary">在被拦截的文本消息末尾追加 [已撤回]，媒体消息保持原样</string>
     <string name="pref_msg_anti_recall_show_toast_title">拦截撤回时弹出提示</string>
     <string name="pref_msg_anti_recall_show_toast_summary">拦截到撤回事件时在底部弹出轻提示</string>
+    <string name="pref_msg_unlock_once_view_media_title">解除仅看一次照片/视频限制</string>
+    <string name="pref_msg_unlock_once_view_media_summary">拦截已读销毁上报，支持多次查看、保存到相册及自由截屏</string>
     <string name="pref_msg_disable_read_receipt_title">禁用已读回执</string>
     <string name="pref_msg_disable_read_receipt_summary">阻止向对方上报私信已读状态</string>
     <string name="pref_msg_disable_typing_status_title">禁用输入状态上报</string>

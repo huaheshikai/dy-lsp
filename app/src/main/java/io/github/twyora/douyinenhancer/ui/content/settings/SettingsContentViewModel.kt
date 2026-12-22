@@ -62,6 +62,7 @@ class SettingsContentViewModel : ViewModel() {
             antiRecallIncludeSelf.observe(),
             antiRecallAppendTag.observe(),
             antiRecallShowToast.observe(),
+            unlockOnceViewMedia.observe(),
             disableReadReceipt.observe(),
             disableTypingStatus.observe()
         ) { values ->
@@ -70,8 +71,9 @@ class SettingsContentViewModel : ViewModel() {
                 antiRecallIncludeSelf = values[1],
                 antiRecallAppendTag = values[2],
                 antiRecallShowToast = values[3],
-                disableReadReceipt = values[4],
-                disableTypingStatus = values[5]
+                unlockOnceViewMedia = values[4],
+                disableReadReceipt = values[5],
+                disableTypingStatus = values[6]
             )
         }
     }
@@ -180,6 +182,7 @@ class SettingsContentViewModel : ViewModel() {
                     antiRecallIncludeSelf = antiRecallIncludeSelf.defValue,
                     antiRecallAppendTag = antiRecallAppendTag.defValue,
                     antiRecallShowToast = antiRecallShowToast.defValue,
+                    unlockOnceViewMedia = unlockOnceViewMedia.defValue,
                     disableReadReceipt = disableReadReceipt.defValue,
                     disableTypingStatus = disableTypingStatus.defValue
                 )
@@ -409,6 +412,10 @@ class SettingsContentViewModel : ViewModel() {
 
     fun setAntiRecallShowToast(enable: Boolean) {
         ConfigManager.message.antiRecallShowToast.value = enable
+    }
+
+    fun setUnlockOnceViewMedia(enable: Boolean) {
+        ConfigManager.message.unlockOnceViewMedia.value = enable
     }
 
     fun setDisableReadReceipt(enable: Boolean) {

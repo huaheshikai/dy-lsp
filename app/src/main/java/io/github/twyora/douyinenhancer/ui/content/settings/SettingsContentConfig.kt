@@ -32,6 +32,7 @@ data class SettingsContentMessageConfig(
     val antiRecallIncludeSelf: Boolean,
     val antiRecallAppendTag: Boolean,
     val antiRecallShowToast: Boolean,
+    val unlockOnceViewMedia: Boolean,
     val disableReadReceipt: Boolean,
     val disableTypingStatus: Boolean
 )
