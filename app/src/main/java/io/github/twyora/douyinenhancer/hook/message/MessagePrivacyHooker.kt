@@ -14,11 +14,9 @@ import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
 import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
 import io.github.twyora.douyinenhancer.utils.Reflect.toClass
 import io.github.twyora.douyinenhancer.utils.Reflect.toClassOrNull
-import java.io.IOException
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
-import org.json.JSONObject
 
 /**
  * 抖音 41.5.0+ 消息防撤回、仅看一次媒体解锁与隐私增强 Hook：
@@ -49,6 +47,9 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private const val CONVERSATION_LIST_MODEL_CLASS = "com.bytedance.im.core.model.ConversationListModel"
     private const val IM_SDK_CONTEXT_CLASS = "com.bytedance.im.core.mi.IMSdkContext"
     private const val SS_HTTP_CALL_CLASS = "com.bytedance.retrofit2.SsHttpCall"
+    private const val SS_RESPONSE_CLASS = "com.bytedance.retrofit2.SsResponse"
+    private const val RETROFIT_RESPONSE_CLASS = "com.bytedance.retrofit2.client.Response"
+    private const val TYPED_INPUT_CLASS = "com.bytedance.retrofit2.mime.TypedInput"
 
     // 抖音 41.5.0 实测验证的处理器类名
     private const val RECALL_CMD_PROCESSOR_4150 = "X.1bEZ"
@@ -335,14 +336,15 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                 }
         }
 
-        // 2. 拦截 /im/read_once/has_read 与 /im/read_once/mark 上报
+        // 2. 拦截 /im/read_once/has_read 与 /im/read_once/mark 上报（返回构造的 SsResponse，不抛异常避免回退执行原方法）
         SS_HTTP_CALL_CLASS.toClassOrNull(loader)?.let { callCls ->
             val requestMethod = findMethodOrNull(callCls, "request")
             callCls.resolve().firstMethodOrNull {
                 name = "enqueue"
             }?.intercept {
-                if (ConfigManager.message.unlockOnceViewMedia.value && isBlockedReadOnceCall(instance, requestMethod)) {
-                    YLog.info("$TAG: blocked read_once enqueue report")
+                val blockedUrl = getBlockedReadOnceUrl(instance, requestMethod)
+                if (ConfigManager.message.unlockOnceViewMedia.value && blockedUrl != null) {
+                    YLog.info("$TAG: blocked read_once enqueue report: $blockedUrl")
                     return@intercept null
                 }
                 proceed()
@@ -351,9 +353,14 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                 name = "execute"
                 emptyParameters()
             }?.intercept {
-                if (ConfigManager.message.unlockOnceViewMedia.value && isBlockedReadOnceCall(instance, requestMethod)) {
-                    YLog.info("$TAG: blocked read_once execute report")
-                    throw IOException("Blocked read_once destroy report")
+                val blockedUrl = getBlockedReadOnceUrl(instance, requestMethod)
+                if (ConfigManager.message.unlockOnceViewMedia.value && blockedUrl != null) {
+                    val stubResponse = createBlockedSsResponse(loader, blockedUrl)
+                    if (stubResponse != null) {
+                        YLog.info("$TAG: blocked read_once execute report cleanly: $blockedUrl")
+                        return@intercept stubResponse
+                    }
+                    YLog.warn("$TAG: failed to construct stub SsResponse for $blockedUrl")
                 }
                 proceed()
             }
@@ -495,12 +502,36 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         return matched
     }
 
-    private fun isBlockedReadOnceCall(callObj: Any, requestMethod: Method?): Boolean = runCatching {
-        val request = requestMethod?.invoke(callObj) ?: return@runCatching false
-        val getUrlMethod = findMethodOrNull(request.javaClass, "getUrl") ?: return@runCatching false
-        val url = getUrlMethod.invoke(request) as? String ?: return@runCatching false
-        BLOCKED_READ_ONCE_PATHS.any { url.contains(it) }
-    }.getOrDefault(false)
+    private fun getBlockedReadOnceUrl(callObj: Any, requestMethod: Method?): String? = runCatching {
+        val request = requestMethod?.invoke(callObj) ?: return@runCatching null
+        val getUrlMethod = findMethodOrNull(request.javaClass, "getUrl") ?: return@runCatching null
+        val url = getUrlMethod.invoke(request) as? String ?: return@runCatching null
+        if (BLOCKED_READ_ONCE_PATHS.any { url.contains(it) }) url else null
+    }.getOrNull()
+
+    private fun createBlockedSsResponse(loader: ClassLoader, url: String): Any? = runCatching {
+        val ssResponseCls = SS_RESPONSE_CLASS.toClassOrNull(loader) ?: return@runCatching null
+        val rawResponseCls = RETROFIT_RESPONSE_CLASS.toClassOrNull(loader) ?: return@runCatching null
+        val typedInputCls = TYPED_INPUT_CLASS.toClassOrNull(loader) ?: return@runCatching null
+
+        val rawCtor = rawResponseCls.getDeclaredConstructor(
+            String::class.java,
+            Int::class.javaPrimitiveType,
+            String::class.java,
+            List::class.java,
+            typedInputCls
+        ).apply { isAccessible = true }
+        val rawResponse = rawCtor.newInstance(url, 403, "Blocked", emptyList<Any>(), null)
+
+        val ssCtor = ssResponseCls.getDeclaredConstructor(
+            rawResponseCls,
+            Any::class.java,
+            typedInputCls
+        ).apply { isAccessible = true }
+        ssCtor.newInstance(rawResponse, null, null)
+    }.onFailure {
+        YLog.error("$TAG: failed to create stub SsResponse", it)
+    }.getOrNull()
 
     @Suppress("UNCHECKED_CAST")
     private fun readExtField(message: Any, field: Field?): MutableMap<String, String>? = runCatching {
