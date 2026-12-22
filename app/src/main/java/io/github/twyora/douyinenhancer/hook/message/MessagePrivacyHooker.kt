@@ -14,19 +14,28 @@ import io.github.twyora.douyinenhancer.utils.Reflect.toClass
 import io.github.twyora.douyinenhancer.utils.Reflect.toClassOrNull
 import java.lang.reflect.Method
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 /**
- * 抖音 41.5.0+ 消息与隐私增强 Hook：
- * 1. 消息防撤回：
- *    - com.bytedance.im.core.model.Message.isRecalled()（兼容 s:is_recalled 与 s:recalled）
- *    - com.bytedance.im.core.model.Message.setContent(String)（防止 Recall Content Hided 覆写）
- *    - com.bytedance.im.core.model.Message.getContent()（文本消息可选追加 [已撤回]）
- *    - com.ss.android.ugc.aweme.im.sdk.chat.GlobalMsgObserver.onRecallMessage(Message)（阻断撤回回调与可选轻提示）
+ * 抖音 41.5.0+ 全链路消息防撤回、阅后即焚防护与隐私增强 Hook：
+ *
+ * 1. 全链路消息防撤回（覆盖文本、表情、图片、语音、视频及只能看一次的照片）：
+ *    - 写入拦截：Hook Message.putExt(Map)、addExt(String, String)、setExt(ConcurrentHashMap)、
+ *      setExtStr(String) 以及所有 (ConcurrentHashMap) -> Unit 方法（自动命中 41.5.0 的 LJJLIIIJJI），
+ *      在 RecallMsgCmdProcessor / UpdateMessageExtCmdProcessor 落库前剥离撤回与阅后即焚销毁标记：
+ *      s:is_recalled、s:recalled、s:recalled_hint、s:recall_role、s:text_recall_timestamp、
+ *      a:s_rip_media、a:s_async_hide_msg、a:s_async_hide_status。
+ *    - 读取兜底：Hook Message.isRecalled()、getExt()、getExtValue(String)，防止 UI 直接读 ext 绕过。
+ *    - 内容保护：Hook Message.setContent(String) 阻止 Recall Content Hided 覆写本地已收到的原内容；
+ *      Hook Message.getContent() 按开关为被拦截的文本消息追加 " [已撤回]"。
+ *    - 回调拦截：Hook GlobalMsgObserver.onRecallMessage(Message) 阻断撤回通知副作用并按开关弹出轻提示。
+ *
  * 2. 禁用已读回执：
- *    - com.bytedance.im.core.model.ConversationListModel.markConversationRead(...)
+ *    - Hook ConversationListModel.markConversationRead(String) / (String, Long)
+ *
  * 3. 禁用输入状态上报：
- *    - 动态拦截 IABDepend 实现类的 enableSendInputStatus()
+ *    - 动态 Hook IABDepend 实现类的 enableSendInputStatus()
  */
 @HookOnMainProcess
 object MessagePrivacyHooker : DouyinBaseHooker() {
@@ -37,11 +46,25 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private const val CONVERSATION_LIST_MODEL_CLASS = "com.bytedance.im.core.model.ConversationListModel"
     private const val IM_SDK_CONTEXT_CLASS = "com.bytedance.im.core.mi.IMSdkContext"
 
-    private const val EXT_IS_RECALLED = "s:is_recalled"
-    private const val EXT_RECALLED = "s:recalled"
     private const val EXT_PREVENT_MARK = "dy_anti_recall"
     private const val RECALL_HIDED_KEYWORD = "Recall Content Hided"
     private const val RECALLED_SUFFIX = " [已撤回]"
+
+    private val RECALL_EXT_KEYS = setOf(
+        "s:is_recalled",
+        "s:recalled",
+        "s:recalled_hint",
+        "s:recall_role",
+        "s:text_recall_timestamp"
+    )
+
+    private val ONCE_VIEW_DESTROY_EXT_KEYS = setOf(
+        "a:s_rip_media",
+        "a:s_async_hide_msg",
+        "a:s_async_hide_status"
+    )
+
+    private val BLOCKED_EXT_KEYS = RECALL_EXT_KEYS + ONCE_VIEW_DESTROY_EXT_KEYS
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val toastedUuids = Collections.synchronizedSet(HashSet<String>())
@@ -72,42 +95,157 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private fun installMessageAntiRecallHooks(): Result<Unit> = runCatching {
         val loader = targetClassLoader ?: return@runCatching
         val messageClass = MESSAGE_CLASS.toClass(loader)
-        val getExtMethod = findMethodOrNull(messageClass, "getExt")
-        val getLocalExtMethod = findMethodOrNull(messageClass, "getLocalExt")
+        val extField = findFieldOrNull(messageClass, "ext")
+        val localExtField = findFieldOrNull(messageClass, "localExt")
+        val contentField = findFieldOrNull(messageClass, "content")
+        val uuidField = findFieldOrNull(messageClass, "uuid")
         val isSelfMethod = findMethodOrNull(messageClass, "isSelf")
-        val getContentMethod = findMethodOrNull(messageClass, "getContent")
-        val getUuidMethod = findMethodOrNull(messageClass, "getUuid")
 
-        // 1. Message.isRecalled()
+        // 1. 拦截所有写入 ext 的方法：putExt(Map)
+        messageClass.resolve().firstMethodOrNull {
+            name = "putExt"
+            parameters(Map::class)
+        }?.intercept {
+            if (shouldInterceptMessage(instance, contentField, isSelfMethod)) {
+                val incoming = args.firstOrNull() as? Map<*, *>
+                if (incoming != null && containsBlockedKey(incoming)) {
+                    val sanitized = LinkedHashMap<String, String>()
+                    var wasRecall = false
+                    for ((k, v) in incoming) {
+                        val key = k as? String ?: continue
+                        val value = v as? String ?: continue
+                        if (key in BLOCKED_EXT_KEYS) {
+                            if (key in RECALL_EXT_KEYS) wasRecall = true
+                        } else {
+                            sanitized[key] = value
+                        }
+                    }
+                    sanitized[EXT_PREVENT_MARK] = "true"
+                    markLocalExtPrevented(instance, localExtField)
+                    if (wasRecall) {
+                        onRecallIntercepted(readStringField(instance, uuidField))
+                    }
+                    return@intercept proceed(arrayOf(sanitized))
+                }
+            }
+            proceed()
+        }
+
+        // 2. 拦截 addExt(String, String)
+        messageClass.resolve().firstMethodOrNull {
+            name = "addExt"
+            parameters(String::class, String::class)
+        }?.intercept {
+            val key = args.firstOrNull() as? String
+            if (key != null && key in BLOCKED_EXT_KEYS && shouldInterceptMessage(instance, contentField, isSelfMethod)) {
+                markLocalExtPrevented(instance, localExtField)
+                putExtFieldFlag(instance, extField)
+                if (key in RECALL_EXT_KEYS) {
+                    onRecallIntercepted(readStringField(instance, uuidField))
+                }
+                return@intercept null
+            }
+            proceed()
+        }
+
+        // 3. 拦截 setExt(ConcurrentHashMap) 及 41.5.0 混淆的 LJJLIIIJJI(ConcurrentHashMap) 等所有同签名 setter
+        messageClass.declaredMethods
+            .filter { m ->
+                m.returnType == Void.TYPE &&
+                    m.parameterTypes.size == 1 &&
+                    m.parameterTypes[0] == ConcurrentHashMap::class.java
+            }
+            .forEach { setterMethod ->
+                messageClass.resolve().firstMethodOrNull {
+                    name = setterMethod.name
+                    parameters(ConcurrentHashMap::class)
+                }?.intercept {
+                    if (shouldInterceptMessage(instance, contentField, isSelfMethod)) {
+                        @Suppress("UNCHECKED_CAST")
+                        val map = args.firstOrNull() as? ConcurrentHashMap<String, String>
+                        if (map != null) {
+                            val wasRecall = stripBlockedKeys(map)
+                            if (wasRecall != null) {
+                                map[EXT_PREVENT_MARK] = "true"
+                                markLocalExtPrevented(instance, localExtField)
+                                if (wasRecall) {
+                                    onRecallIntercepted(readStringField(instance, uuidField))
+                                }
+                            }
+                        }
+                    }
+                    proceed()
+                }
+            }
+
+        // 4. 拦截 setExtStr(String)（DB 反序列化或 JSON 字符串直接写入场景）
+        messageClass.resolve().firstMethodOrNull {
+            name = "setExtStr"
+            parameters(String::class)
+        }?.intercept {
+            val rawStr = args.firstOrNull() as? String
+            if (rawStr != null && ConfigManager.message.antiRecallEnabled.value && containsBlockedKeyInRaw(rawStr)) {
+                val content = readStringField(instance, contentField)
+                if (content == null || !content.contains(RECALL_HIDED_KEYWORD)) {
+                    val cleaned = stripBlockedKeysFromJson(rawStr)
+                    if (cleaned != null) {
+                        markLocalExtPrevented(instance, localExtField)
+                        return@intercept proceed(arrayOf(cleaned))
+                    }
+                }
+            }
+            proceed()
+        }
+
+        // 5. 读取兜底：Message.isRecalled()
         messageClass.resolve().firstMethod {
             name = "isRecalled"
             emptyParameters()
         }.intercept {
             val original = proceed() as? Boolean ?: false
-            if (!ConfigManager.message.antiRecallEnabled.value) {
+            if (!shouldInterceptMessage(instance, contentField, isSelfMethod)) {
                 return@intercept original
             }
-
-            val ext = getExtMap(instance, getExtMethod)
-            val hasRecallKey = hasRecallFlag(ext)
-            if (!original && !hasRecallKey) {
+            val ext = readExtField(instance, extField)
+            val stripped = if (ext != null) stripBlockedKeys(ext) else null
+            if (!original && stripped == null) {
                 return@intercept false
             }
-
-            if (!ConfigManager.message.antiRecallIncludeSelf.value && isSelfMessage(instance, isSelfMethod)) {
-                return@intercept original
-            }
-
-            val content = runCatching { getContentMethod?.invoke(instance) as? String }.getOrNull()
-            if (content != null && content.contains(RECALL_HIDED_KEYWORD)) {
-                return@intercept original
-            }
-
-            markPrevented(instance, ext, getLocalExtMethod)
+            ext?.put(EXT_PREVENT_MARK, "true")
+            markLocalExtPrevented(instance, localExtField)
             false
         }
 
-        // 2. Message.setContent(String)
+        // 6. 读取兜底：Message.getExt()（防止 UI 直接读取 ext["s:is_recalled"] / ext["a:s_rip_media"]）
+        messageClass.resolve().firstMethodOrNull {
+            name = "getExt"
+            emptyParameters()
+        }?.intercept {
+            @Suppress("UNCHECKED_CAST")
+            val ext = proceed() as? MutableMap<String, String> ?: return@intercept null
+            if (shouldInterceptMessage(instance, contentField, isSelfMethod)) {
+                val stripped = stripBlockedKeys(ext)
+                if (stripped != null) {
+                    ext[EXT_PREVENT_MARK] = "true"
+                    markLocalExtPrevented(instance, localExtField)
+                }
+            }
+            ext
+        }
+
+        // 7. 读取兜底：Message.getExtValue(String)
+        messageClass.resolve().firstMethodOrNull {
+            name = "getExtValue"
+            parameters(String::class)
+        }?.intercept {
+            val key = args.firstOrNull() as? String
+            if (key != null && key in BLOCKED_EXT_KEYS && shouldInterceptMessage(instance, contentField, isSelfMethod)) {
+                return@intercept null
+            }
+            proceed()
+        }
+
+        // 8. 内容保护：Message.setContent(String)
         messageClass.resolve().firstMethodOrNull {
             name = "setContent"
             parameters(String::class)
@@ -115,9 +253,9 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             if (ConfigManager.message.antiRecallEnabled.value) {
                 val newContent = args.firstOrNull() as? String
                 if (newContent != null && newContent.contains(RECALL_HIDED_KEYWORD)) {
-                    val oldContent = runCatching { getContentMethod?.invoke(instance) as? String }.getOrNull()
+                    val oldContent = readStringField(instance, contentField)
                     if (!oldContent.isNullOrBlank() && !oldContent.contains(RECALL_HIDED_KEYWORD)) {
-                        YLog.debug("$TAG: blocked overwriting message content with Recall Content Hided")
+                        YLog.debug("$TAG: blocked overwriting valid message content with Recall Content Hided")
                         return@intercept null
                     }
                 }
@@ -125,7 +263,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             proceed()
         }
 
-        // 3. Message.getContent()
+        // 9. 文本撤回标记：Message.getContent()
         messageClass.resolve().firstMethodOrNull {
             name = "getContent"
             emptyParameters()
@@ -137,43 +275,32 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             if (content.isBlank() || content.contains(RECALL_HIDED_KEYWORD)) {
                 return@intercept content
             }
-            if (!isPrevented(instance, getExtMethod, getLocalExtMethod)) {
+            if (!isPrevented(instance, extField, localExtField)) {
                 return@intercept content
             }
             appendRecalledSuffixToJsonText(content)
         }
 
-        // 4. GlobalMsgObserver.onRecallMessage(Message)
+        // 10. 回调拦截：GlobalMsgObserver.onRecallMessage(Message)
         GLOBAL_MSG_OBSERVER_CLASS.toClassOrNull(loader)?.resolve()?.firstMethodOrNull {
             name = "onRecallMessage"
             parameters(messageClass)
         }?.intercept {
-            if (!ConfigManager.message.antiRecallEnabled.value) {
-                return@intercept proceed()
-            }
-
             val message = args.firstOrNull() ?: return@intercept proceed()
-            if (!ConfigManager.message.antiRecallIncludeSelf.value && isSelfMessage(message, isSelfMethod)) {
+            if (!shouldInterceptMessage(message, contentField, isSelfMethod)) {
                 return@intercept proceed()
             }
-
-            val content = runCatching { getContentMethod?.invoke(message) as? String }.getOrNull()
-            if (content != null && content.contains(RECALL_HIDED_KEYWORD)) {
-                return@intercept proceed()
+            val ext = readExtField(message, extField)
+            if (ext != null) {
+                stripBlockedKeys(ext)
+                ext[EXT_PREVENT_MARK] = "true"
             }
-
-            val ext = getExtMap(message, getExtMethod)
-            markPrevented(message, ext, getLocalExtMethod)
-
-            val uuid = runCatching { getUuidMethod?.invoke(message) as? String }.getOrNull()
-            YLog.info("$TAG: intercepted recall message, uuid=$uuid")
-            if (ConfigManager.message.antiRecallShowToast.value) {
-                showRecallToastOnce(uuid)
-            }
+            markLocalExtPrevented(message, localExtField)
+            onRecallIntercepted(readStringField(message, uuidField))
             null
         }
 
-        YLog.info("$TAG: message anti-recall hooks installed")
+        YLog.info("$TAG: full-pipeline message anti-recall & once-view hooks installed")
     }
 
     private fun installDisableReadReceiptHook(): Result<Unit> = runCatching {
@@ -229,6 +356,71 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         }
     }
 
+    private fun shouldInterceptMessage(
+        message: Any,
+        contentField: java.lang.reflect.Field?,
+        isSelfMethod: Method?
+    ): Boolean {
+        if (!ConfigManager.message.antiRecallEnabled.value) {
+            return false
+        }
+        val content = readStringField(message, contentField)
+        if (content != null && content.contains(RECALL_HIDED_KEYWORD)) {
+            return false
+        }
+        if (!ConfigManager.message.antiRecallIncludeSelf.value && isSelfMessage(message, isSelfMethod)) {
+            return false
+        }
+        return true
+    }
+
+    private fun containsBlockedKey(map: Map<*, *>): Boolean = BLOCKED_EXT_KEYS.any { map.containsKey(it) }
+
+    private fun containsBlockedKeyInRaw(raw: String): Boolean = BLOCKED_EXT_KEYS.any { raw.contains(it) }
+
+    /**
+     * 从可变 Map 中移除所有撤回/阅后即焚销毁 key。
+     * @return null 表示未命中任何 key；true 表示命中了撤回 key；false 表示仅命中了阅后即焚销毁 key。
+     */
+    private fun stripBlockedKeys(map: MutableMap<String, String>): Boolean? {
+        var matched = false
+        var wasRecall = false
+        for (key in BLOCKED_EXT_KEYS) {
+            if (map.containsKey(key)) {
+                map.remove(key)
+                matched = true
+                if (key in RECALL_EXT_KEYS) {
+                    wasRecall = true
+                }
+            }
+        }
+        return if (matched) wasRecall else null
+    }
+
+    private fun stripBlockedKeysFromJson(raw: String): String? {
+        if (!raw.startsWith("{")) return null
+        return runCatching {
+            val json = JSONObject(raw)
+            var changed = false
+            for (key in BLOCKED_EXT_KEYS) {
+                if (json.has(key)) {
+                    json.remove(key)
+                    changed = true
+                }
+            }
+            if (!changed) return null
+            json.put(EXT_PREVENT_MARK, "true")
+            json.toString()
+        }.getOrNull()
+    }
+
+    private fun onRecallIntercepted(uuid: String?) {
+        YLog.info("$TAG: intercepted recall message, uuid=$uuid")
+        if (ConfigManager.message.antiRecallShowToast.value) {
+            showRecallToastOnce(uuid)
+        }
+    }
+
     private fun appendRecalledSuffixToJsonText(content: String): String {
         if (!content.startsWith("{") || !content.contains("\"text\"")) {
             return content
@@ -246,43 +438,33 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun getExtMap(message: Any, method: Method?): MutableMap<String, String>? = runCatching {
-        method?.invoke(message) as? MutableMap<String, String>
+    private fun readExtField(message: Any, field: java.lang.reflect.Field?): MutableMap<String, String>? = runCatching {
+        field?.get(message) as? MutableMap<String, String>
     }.getOrNull()
 
-    private fun hasRecallFlag(ext: Map<String, String>?): Boolean {
-        if (ext == null) return false
-        return ext[EXT_IS_RECALLED] == "true" ||
-            ext[EXT_RECALLED] == "true" ||
-            ext.containsKey(EXT_IS_RECALLED) ||
-            ext.containsKey(EXT_RECALLED)
+    private fun readStringField(message: Any, field: java.lang.reflect.Field?): String? = runCatching {
+        field?.get(message) as? String
+    }.getOrNull()
+
+    private fun putExtFieldFlag(message: Any, extField: java.lang.reflect.Field?) {
+        runCatching {
+            readExtField(message, extField)?.put(EXT_PREVENT_MARK, "true")
+        }
     }
 
-    private fun markPrevented(
-        message: Any,
-        ext: MutableMap<String, String>?,
-        getLocalExtMethod: Method?
-    ) {
+    private fun markLocalExtPrevented(message: Any, localExtField: java.lang.reflect.Field?) {
         runCatching {
-            ext?.remove(EXT_IS_RECALLED)
-            ext?.remove(EXT_RECALLED)
-            ext?.put(EXT_PREVENT_MARK, "true")
-        }
-        runCatching {
-            val localExt = getExtMap(message, getLocalExtMethod)
-            localExt?.put(EXT_PREVENT_MARK, "true")
+            readExtField(message, localExtField)?.put(EXT_PREVENT_MARK, "true")
         }
     }
 
     private fun isPrevented(
         message: Any,
-        getExtMethod: Method?,
-        getLocalExtMethod: Method?
+        extField: java.lang.reflect.Field?,
+        localExtField: java.lang.reflect.Field?
     ): Boolean {
-        val ext = getExtMap(message, getExtMethod)
-        if (ext?.get(EXT_PREVENT_MARK) == "true") return true
-        val localExt = getExtMap(message, getLocalExtMethod)
-        return localExt?.get(EXT_PREVENT_MARK) == "true"
+        if (readExtField(message, extField)?.get(EXT_PREVENT_MARK) == "true") return true
+        return readExtField(message, localExtField)?.get(EXT_PREVENT_MARK) == "true"
     }
 
     private fun isSelfMessage(message: Any, isSelfMethod: Method?): Boolean = runCatching {
@@ -303,6 +485,10 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             }
         }
     }
+
+    private fun findFieldOrNull(cls: Class<*>, name: String): java.lang.reflect.Field? = runCatching {
+        cls.getDeclaredField(name).apply { isAccessible = true }
+    }.getOrNull()
 
     private fun findMethodOrNull(cls: Class<*>, name: String, vararg paramTypes: Class<*>): Method? =
         runCatching {
