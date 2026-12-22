@@ -51,10 +51,11 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private const val RETROFIT_RESPONSE_CLASS = "com.bytedance.retrofit2.client.Response"
     private const val TYPED_INPUT_CLASS = "com.bytedance.retrofit2.mime.TypedInput"
 
-    // 抖音 41.5.0 实测验证的处理器与同步转换类名
+    // 抖音 41.5.0 实测验证的处理器、同步转换与闪照控制器类名
     private const val RECALL_CMD_PROCESSOR_4150 = "X.1bEZ"
     private const val UPDATE_EXT_CMD_PROCESSOR_4150 = "X.1bEi"
     private const val CONVERT_UTILS_4150 = "X.1bFo"
+    private const val ONCE_VIEW_MANAGER_4150 = "X.0iJI"
 
     private const val EXT_PREVENT_MARK = "dy_anti_recall"
     private const val RECALL_HIDED_KEYWORD = "Recall Content Hided"
@@ -71,7 +72,13 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private val ONCE_VIEW_DESTROY_EXT_KEYS = setOf(
         "a:s_rip_media",
         "a:s_async_hide_msg",
-        "a:s_async_hide_status"
+        "a:s_async_hide_status",
+        "s:once_view_count"
+    )
+
+    private val ONCE_VIEW_LOCAL_EXT_KEYS = setOf(
+        "a:once_view_local_done",
+        "a:once_ref_msg_recall"
     )
 
     private val BLOCKED_EXT_KEYS = RECALL_EXT_KEYS + ONCE_VIEW_DESTROY_EXT_KEYS
@@ -363,6 +370,84 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
 
     private fun installUnlockOnceViewMediaHooks(): Result<Unit> = runCatching {
         val loader = targetClassLoader ?: return@runCatching
+        val messageCls = MESSAGE_CLASS.toClassOrNull(loader)
+
+        // 0. 精准 Hook 抖音 41.5.0 闪照核心管理器 X.0iJI：
+        //    - LJI(Message): 浏览闪照时同时写本地 a:once_view_local_done="1" 并上报服务端 -> 直接拦截
+        //    - LJII(Message, Boolean): 写入 a:once_view_local_done -> 当传入 true 时直接拦截
+        //    - LIZJ(Message): 读取 s:once_view_count 查看次数 -> 恒返回 0
+        //    - LJ(Message): 读取 a:once_ref_msg_recall -> 恒返回 false
+        if (messageCls != null) {
+            ONCE_VIEW_MANAGER_4150.toClassOrNull(loader)?.let { onceMgrCls ->
+                onceMgrCls.resolve().firstMethodOrNull {
+                    name = "LJI"
+                    parameters(messageCls)
+                }?.intercept {
+                    if (ConfigManager.message.unlockOnceViewMedia.value) {
+                        YLog.info("$TAG: blocked OnceViewManager.LJI() (mark viewed + server report)")
+                        return@intercept null
+                    }
+                    proceed()
+                }
+
+                onceMgrCls.resolve().firstMethodOrNull {
+                    name = "LJII"
+                    parameters(messageCls, Boolean::class)
+                }?.intercept {
+                    val markDone = args.getOrNull(1) as? Boolean ?: false
+                    if (ConfigManager.message.unlockOnceViewMedia.value && markDone) {
+                        YLog.info("$TAG: blocked OnceViewManager.LJII(true) (a:once_view_local_done)")
+                        return@intercept null
+                    }
+                    proceed()
+                }
+
+                onceMgrCls.resolve().firstMethodOrNull {
+                    name = "LIZJ"
+                    parameters(messageCls)
+                }?.intercept {
+                    if (ConfigManager.message.unlockOnceViewMedia.value) {
+                        return@intercept 0
+                    }
+                    proceed()
+                }
+
+                onceMgrCls.resolve().firstMethodOrNull {
+                    name = "LJ"
+                    parameters(messageCls)
+                }?.intercept {
+                    if (ConfigManager.message.unlockOnceViewMedia.value) {
+                        return@intercept false
+                    }
+                    proceed()
+                }
+                YLog.info("$TAG: hooked OnceViewManager (${onceMgrCls.name}) LJI/LJII/LIZJ/LJ")
+            }
+
+            // 同步清理 Message.getLocalExt() / getLocalExtValue() 中的 a:once_view_local_done
+            messageCls.resolve().firstMethodOrNull {
+                name = "getLocalExt"
+                emptyParameters()
+            }?.intercept {
+                @Suppress("UNCHECKED_CAST")
+                val localExt = proceed() as? MutableMap<String, String> ?: return@intercept null
+                if (ConfigManager.message.unlockOnceViewMedia.value) {
+                    ONCE_VIEW_LOCAL_EXT_KEYS.forEach { localExt.remove(it) }
+                }
+                localExt
+            }
+
+            messageCls.resolve().firstMethodOrNull {
+                name = "getLocalExtValue"
+                parameters(String::class)
+            }?.intercept {
+                val key = args.firstOrNull() as? String
+                if (ConfigManager.message.unlockOnceViewMedia.value && key != null && key in ONCE_VIEW_LOCAL_EXT_KEYS) {
+                    return@intercept null
+                }
+                proceed()
+            }
+        }
 
         // 1. 解除 StoryPictureContent / StoryVideoContent / TextContent 的 isOnceView 标记
         ONCE_VIEW_CONTENT_CLASSES.forEach { contentClsName ->
