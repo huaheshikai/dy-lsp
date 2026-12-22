@@ -34,8 +34,8 @@ jobs:
           fi
           chmod +x ./gradlew
           set -o pipefail
-          if ! bash ./gradlew :app:assembleAppRelease --stacktrace 2>&1 | tee build.log; then
-            grep -E "^e: |FAILURE:|What went wrong:|> .*|Caused by:" build.log | head -n 30 | while IFS= read -r line; do
+          if ! bash ./gradlew :app:assembleAppRelease --no-daemon 2>&1 | tee build.log; then
+            grep -E "^e: |Execution failed for task|FAILURE:|Caused by:" build.log | head -n 10 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit 1
