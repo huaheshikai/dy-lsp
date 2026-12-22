@@ -1,11 +1,20 @@
 package io.github.twyora.douyinenhancer.hook.message
 
 import android.app.Application
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.View
+import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.Toast
 import com.highcapable.kavaref.KavaRef.Companion.resolve
 import com.highcapable.yukihookapi.extension.kavaref.intercept
@@ -15,9 +24,14 @@ import io.github.twyora.douyinenhancer.hook.DouyinBaseHooker
 import io.github.twyora.douyinenhancer.hook.HookOnMainProcess
 import io.github.twyora.douyinenhancer.utils.Reflect.toClass
 import io.github.twyora.douyinenhancer.utils.Reflect.toClassOrNull
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Collections
+import java.util.concurrent.Executors
 
 /**
  * 抖音 41.5.0+ 消息防撤回、仅看一次媒体解锁与隐私增强 Hook：
@@ -99,6 +113,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
     private val hookedInputStatusClasses = Collections.synchronizedSet(HashSet<String>())
 
     @Volatile
@@ -684,12 +699,186 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
 
     private fun restoreStoryDetailActionButtons(viewHolder: Any) {
         runCatching {
-            val actionView = findFieldInHierarchy(viewHolder.javaClass, "s")?.get(viewHolder) ?: return
-            listOf("b", "d").forEach { fieldName ->
-                val btn = findFieldInHierarchy(actionView.javaClass, fieldName)?.get(actionView) as? View
-                if (btn != null && btn.visibility != View.VISIBLE) {
-                    btn.visibility = View.VISIBLE
+            val actionView = findFieldInHierarchy(viewHolder.javaClass, "s")?.get(viewHolder)
+            val rootView = findRootView(viewHolder) ?: (actionView as? View)?.rootView
+
+            if (actionView != null) {
+                listOf("b", "d").forEach { fieldName ->
+                    val btn = findFieldInHierarchy(actionView.javaClass, fieldName)?.get(actionView) as? View
+                    if (btn != null) {
+                        btn.visibility = View.VISIBLE
+                        btn.isClickable = true
+                        btn.setOnClickListener {
+                            saveOnceViewPictureToGallery(btn.context, viewHolder, rootView)
+                        }
+                    }
                 }
+            }
+
+            // 同时支持长按闪照图片直接保存到相册
+            if (rootView != null) {
+                val targetImg = findLargestImageView(rootView) ?: rootView
+                targetImg.isLongClickable = true
+                targetImg.setOnLongClickListener {
+                    saveOnceViewPictureToGallery(targetImg.context, viewHolder, rootView)
+                    true
+                }
+            }
+        }.onFailure {
+            YLog.error("$TAG: failed to bind once-view download button", it)
+        }
+    }
+
+    private fun saveOnceViewPictureToGallery(context: Context, viewHolder: Any, rootView: View?) {
+        // 1. 先尝试获取原图 URL（IMStoryImageFeedViewHolder.C -> UrlModel.urlList）或本地原图路径
+        val directUrl = extractUrlFromViewHolder(viewHolder)
+        val localFile = extractLocalFileFromViewHolder(viewHolder)
+
+        // 2. 在主线程预先截取当前显示的 ImageView 位图作为 100% 可用兜底
+        val fallbackBitmap = rootView?.let { captureLargestImageBitmap(it) }
+
+        showToast("正在保存闪照...")
+        ioExecutor.execute {
+            val saved = runCatching {
+                // 优先保存本地已有原图文件
+                if (localFile != null && localFile.exists() && localFile.length() > 0) {
+                    val bytes = localFile.readBytes()
+                    if (saveBytesToGallery(context, bytes, "jpg")) return@runCatching true
+                }
+                // 其次尝试直接下载原图 URL
+                if (!directUrl.isNullOrBlank() && (directUrl.startsWith("http://") || directUrl.startsWith("https://"))) {
+                    val bytes = downloadUrlBytes(directUrl)
+                    if (bytes != null && bytes.size > 1024 && saveBytesToGallery(context, bytes, "jpg")) {
+                        return@runCatching true
+                    }
+                }
+                // 最终兜底：保存主线程抓取的高清显示位图
+                if (fallbackBitmap != null) {
+                    val bos = ByteArrayOutputStream()
+                    fallbackBitmap.compress(Bitmap.CompressFormat.JPEG, 98, bos)
+                    val ok = saveBytesToGallery(context, bos.toByteArray(), "jpg")
+                    fallbackBitmap.recycle()
+                    return@runCatching ok
+                }
+                false
+            }.onFailure {
+                YLog.error("$TAG: failed to save once-view picture", it)
+            }.getOrDefault(false)
+
+            showToast(if (saved) "闪照已保存到相册 (Pictures/Douyin)" else "保存失败，请查看日志")
+        }
+    }
+
+    private fun extractUrlFromViewHolder(viewHolder: Any): String? = runCatching {
+        val urlModel = findFieldInHierarchy(viewHolder.javaClass, "C")?.get(viewHolder) ?: return@runCatching null
+        val urlList = (findMethodOrNull(urlModel.javaClass, "getUrlList")?.invoke(urlModel)
+            ?: findFieldInHierarchy(urlModel.javaClass, "urlList")?.get(urlModel)) as? List<*>
+        urlList?.firstOrNull { it is String && it.isNotBlank() } as? String
+    }.getOrNull()
+
+    private fun extractLocalFileFromViewHolder(viewHolder: Any): File? = runCatching {
+        val content = findFieldInHierarchy(viewHolder.javaClass, "e")?.get(viewHolder) ?: return@runCatching null
+        for (fieldName in listOf("originFileLocalUri", "picturePath", "compressPath")) {
+            val path = findFieldInHierarchy(content.javaClass, fieldName)?.get(content) as? String
+            if (!path.isNullOrBlank()) {
+                val cleaned = path.removePrefix("file://")
+                val file = File(cleaned)
+                if (file.exists() && file.length() > 0) return@runCatching file
+            }
+        }
+        null
+    }.getOrNull()
+
+    private fun downloadUrlBytes(urlStr: String): ByteArray? = runCatching {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 10000
+            instanceFollowRedirects = true
+        }
+        try {
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.use { it.readBytes() }
+            } else {
+                null
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    private fun saveBytesToGallery(context: Context, bytes: ByteArray, ext: String): Boolean {
+        val fileName = "Douyin_OnceView_${System.currentTimeMillis()}.$ext"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, if (ext == "png") "image/png" else "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Douyin")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        return runCatching {
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            }
+            true
+        }.onFailure {
+            runCatching { resolver.delete(uri, null, null) }
+        }.getOrDefault(false)
+    }
+
+    private fun findRootView(viewHolder: Any): View? {
+        for (name in listOf("itemView", "q", "t", "L")) {
+            val v = runCatching { findFieldInHierarchy(viewHolder.javaClass, name)?.get(viewHolder) as? View }.getOrNull()
+            if (v != null) return v
+        }
+        return null
+    }
+
+    private fun findLargestImageView(root: View): ImageView? {
+        var best: ImageView? = null
+        var bestArea = 0L
+        fun walk(v: View) {
+            if (v.visibility != View.VISIBLE) return
+            if (v is ImageView && v.width > 100 && v.height > 100) {
+                val area = v.width.toLong() * v.height.toLong()
+                if (area > bestArea) {
+                    bestArea = area
+                    best = v
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    walk(v.getChildAt(i))
+                }
+            }
+        }
+        walk(root)
+        return best
+    }
+
+    private fun captureLargestImageBitmap(root: View): Bitmap? = runCatching {
+        val target: View = findLargestImageView(root) ?: root
+        val w = target.width
+        val h = target.height
+        if (w <= 0 || h <= 0) return@runCatching null
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        target.draw(canvas)
+        bmp
+    }.getOrNull()
+
+    private fun showToast(msg: String) {
+        val ctx = targetApplication ?: return
+        mainHandler.post {
+            runCatching {
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
