@@ -18,55 +18,45 @@ import java.io.IOException
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 /**
- * 抖音 41.5.0+ 全链路消息防撤回、阅后即焚防护与隐私增强 Hook：
+ * 抖音 41.5.0+ 消息防撤回、仅看一次媒体解锁与隐私增强 Hook：
  *
- * 1. 全链路消息防撤回（覆盖文本、表情、图片、语音、视频及只能看一次的照片）：
- *    - 内容缓存：实时缓存每条有效消息的原始 content、msgType（按 uuid 索引），防止撤回指令用空串/{}覆盖或重建空消息。
- *    - 写入拦截：Hook Message.putExt(Map)、addExt(String, String)、setExt(ConcurrentHashMap)、
- *      setExtStr(String) 及所有 (ConcurrentHashMap) -> Unit 方法（覆盖 41.5.0 的 LJJLIIIJJI），
- *      在落库前剥离撤回与阅后即焚销毁标记。
- *    - 内容与状态保护：Hook Message.setContent(String)、所有 (Int, Object) / (Object) 内容写方法
- *      （覆盖 41.5.0 的 LJJJJJL / LJJJJZ）、setMsgType(Int)、setDeleted(Int)、setSvrStatus(Int)，
- *      阻止将已收到消息清空或标记为已删除。
- *    - 读取兜底：Hook Message.isRecalled()、getExt()、getExtValue(String)、getContent()，
- *      若发现被拦截消息的 content 为空则自动从缓存恢复原始内容，并按开关为文本消息追加 " [已撤回]"。
- *    - 回调拦截：Hook GlobalMsgObserver.onRecallMessage(Message) 阻断撤回通知副作用并按开关弹出轻提示。
- *
- * 2. 禁用已读回执：
- *    - Hook ConversationListModel.markConversationRead(String) / (String, Long)
- *
- * 3. 禁用输入状态上报：
- *    - 动态 Hook IABDepend 实现类的 enableSendInputStatus()
+ * 1. 源头拦截撤回与阅后即焚销毁指令（避免破坏本地 Message.content / contentObj 导致显示 null）：
+ *    - RecallMsgCmdProcessor (41.5.0: X.1bEZ): 直接拦截 f(int, CommandMessage, MessageBody) 与
+ *      M1(CommonPreSaveData, MessageBody, CommandMessage)，撤回指令在接触本地消息和 SQLite 前直接丢弃。
+ *    - UpdateMessageExtCmdProcessor (41.5.0: X.1bEi): 检查 CommandMessage / MessageBody 是否包含
+ *      s:is_recalled / s:recalled / a:s_rip_media / a:s_async_hide_msg / a:s_async_hide_status，
+ *      命中则直接丢弃，普通 ext 更新（如表情回应）正常放行。
+ * 2. 轻量兜底：
+ *    - Message.isRecalled() / getExt() / getExtValue(String) / GlobalMsgObserver.onRecallMessage(Message)
+ * 3. 仅看一次照片/视频解锁：
+ *    - 清除 StoryPictureContent / StoryVideoContent / TextContent 的 isOnceView 标记
+ *    - 拦截 /im/read_once/has_read 与 /im/read_once/mark 上报
+ *    - 清除 Window FLAG_SECURE 允许截屏
+ * 4. 禁用已读回执 & 禁用输入状态上报
  */
 @HookOnMainProcess
 object MessagePrivacyHooker : DouyinBaseHooker() {
     private val TAG = this::class.simpleName
 
     private const val MESSAGE_CLASS = "com.bytedance.im.core.model.Message"
+    private const val COMMAND_MESSAGE_CLASS = "com.bytedance.im.core.model.CommandMessage"
+    private const val MESSAGE_BODY_CLASS = "com.bytedance.im.core.proto.MessageBody"
+    private const val COMMON_PRE_SAVE_DATA_CLASS = "com.bytedance.im.core.internal.data.save.bean.CommonPreSaveData"
     private const val GLOBAL_MSG_OBSERVER_CLASS = "com.ss.android.ugc.aweme.im.sdk.chat.GlobalMsgObserver"
     private const val CONVERSATION_LIST_MODEL_CLASS = "com.bytedance.im.core.model.ConversationListModel"
     private const val IM_SDK_CONTEXT_CLASS = "com.bytedance.im.core.mi.IMSdkContext"
     private const val SS_HTTP_CALL_CLASS = "com.bytedance.retrofit2.SsHttpCall"
 
-    private val ONCE_VIEW_CONTENT_CLASSES = listOf(
-        "com.ss.android.ugc.aweme.im.sdk.chat.model.StoryPictureContent",
-        "com.ss.android.ugc.aweme.im.sdk.chat.model.StoryVideoContent",
-        "com.ss.android.ugc.aweme.im.sdk.chat.model.TextContent"
-    )
-
-    private val BLOCKED_READ_ONCE_PATHS = listOf(
-        "/im/read_once/has_read",
-        "/im/read_once/mark"
-    )
+    // 抖音 41.5.0 实测验证的处理器类名
+    private const val RECALL_CMD_PROCESSOR_4150 = "X.1bEZ"
+    private const val UPDATE_EXT_CMD_PROCESSOR_4150 = "X.1bEi"
 
     private const val EXT_PREVENT_MARK = "dy_anti_recall"
     private const val RECALL_HIDED_KEYWORD = "Recall Content Hided"
     private const val RECALLED_SUFFIX = " [已撤回]"
-    private const val MAX_CACHE_SIZE = 1000
 
     private val RECALL_EXT_KEYS = setOf(
         "s:is_recalled",
@@ -84,12 +74,22 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
 
     private val BLOCKED_EXT_KEYS = RECALL_EXT_KEYS + ONCE_VIEW_DESTROY_EXT_KEYS
 
+    private val ONCE_VIEW_CONTENT_CLASSES = listOf(
+        "com.ss.android.ugc.aweme.im.sdk.chat.model.StoryPictureContent",
+        "com.ss.android.ugc.aweme.im.sdk.chat.model.StoryVideoContent",
+        "com.ss.android.ugc.aweme.im.sdk.chat.model.TextContent"
+    )
+
+    private val BLOCKED_READ_ONCE_PATHS = listOf(
+        "/im/read_once/has_read",
+        "/im/read_once/mark"
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val toastedUuids = Collections.synchronizedSet(HashSet<String>())
-    private val preventedUuids = Collections.synchronizedSet(HashSet<String>())
-    private val savedContents = ConcurrentHashMap<String, String>()
-    private val savedMsgTypes = ConcurrentHashMap<String, Int>()
     private val hookedInputStatusClasses = Collections.synchronizedSet(HashSet<String>())
+
+    @Volatile
+    private var lastToastTimeMs: Long = 0L
 
     @Volatile
     private var targetApplication: Application? = null
@@ -102,8 +102,11 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         get() = targetApplication?.classLoader
 
     override fun onHook() {
-        installMessageAntiRecallHooks().onFailure {
-            YLog.error("$TAG: failed to install message anti-recall hooks", it)
+        installCommandProcessorAntiRecallHooks().onFailure {
+            YLog.error("$TAG: failed to install command processor anti-recall hooks", it)
+        }
+        installMessageFallbackHooks().onFailure {
+            YLog.error("$TAG: failed to install message fallback anti-recall hooks", it)
         }
         installUnlockOnceViewMediaHooks().onFailure {
             YLog.error("$TAG: failed to install unlock once-view media hooks", it)
@@ -116,334 +119,196 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         }
     }
 
-    private fun installMessageAntiRecallHooks(): Result<Unit> = runCatching {
+    /**
+     * 核心源头拦截：在 RecallMsgCmdProcessor (X.1bEZ) 和 UpdateMessageExtCmdProcessor (X.1bEi)
+     * 处理撤回/销毁指令之前直接丢弃，确保本地消息的 content / contentObj / msgType / SQLite 记录丝毫不受破坏。
+     */
+    private fun installCommandProcessorAntiRecallHooks(): Result<Unit> = runCatching {
+        val loader = targetClassLoader ?: return@runCatching
+        val cmdMsgCls = COMMAND_MESSAGE_CLASS.toClassOrNull(loader) ?: return@runCatching
+        val msgBodyCls = MESSAGE_BODY_CLASS.toClassOrNull(loader) ?: return@runCatching
+        val preSaveCls = COMMON_PRE_SAVE_DATA_CLASS.toClassOrNull(loader)
+
+        // 1. RecallMsgCmdProcessor (X.1bEZ) — 专门处理 MESSAGE_TYPE_RECALL_MSG_COMMAND
+        RECALL_CMD_PROCESSOR_4150.toClassOrNull(loader)?.let { recallProcCls ->
+            recallProcCls.resolve().firstMethodOrNull {
+                name = "f"
+                parameters(Int::class, cmdMsgCls, msgBodyCls)
+            }?.let { methodResolver ->
+                val retType = methodResolver.self.returnType
+                methodResolver.intercept {
+                    if (ConfigManager.message.antiRecallEnabled.value) {
+                        YLog.info("$TAG: dropped RecallMsgCmdProcessor.f() at source")
+                        showRecallToastDebounced()
+                        return@intercept createEmptyCmdResult(retType)
+                    }
+                    proceed()
+                }
+            }
+
+            if (preSaveCls != null) {
+                recallProcCls.resolve().firstMethodOrNull {
+                    name = "M1"
+                    parameters(preSaveCls, msgBodyCls, cmdMsgCls)
+                }?.intercept {
+                    if (ConfigManager.message.antiRecallEnabled.value) {
+                        YLog.info("$TAG: dropped RecallMsgCmdProcessor.M1() at source")
+                        showRecallToastDebounced()
+                        return@intercept args.firstOrNull()
+                    }
+                    proceed()
+                }
+            }
+            YLog.info("$TAG: hooked RecallMsgCmdProcessor (${recallProcCls.name})")
+        }
+
+        // 2. UpdateMessageExtCmdProcessor (X.1bEi) — 处理 MESSAGE_TYPE_UPDATE_MESSAGE_EXT（含撤回与阅后即焚销毁）
+        UPDATE_EXT_CMD_PROCESSOR_4150.toClassOrNull(loader)?.let { updateProcCls ->
+            updateProcCls.resolve().firstMethodOrNull {
+                name = "f"
+                parameters(Int::class, cmdMsgCls, msgBodyCls)
+            }?.let { methodResolver ->
+                val retType = methodResolver.self.returnType
+                methodResolver.intercept {
+                    val cmdMsg = args.getOrNull(1)
+                    val msgBody = args.getOrNull(2)
+                    val hitType = detectBlockedCommandPayload(cmdMsg, msgBody)
+                    if (shouldDropByHitType(hitType)) {
+                        YLog.info("$TAG: dropped UpdateMessageExtCmdProcessor.f() hitType=$hitType")
+                        if (hitType == HitType.RECALL) {
+                            showRecallToastDebounced()
+                        }
+                        return@intercept createEmptyCmdResult(retType)
+                    }
+                    proceed()
+                }
+            }
+
+            if (preSaveCls != null) {
+                updateProcCls.resolve().firstMethodOrNull {
+                    name = "M1"
+                    parameters(preSaveCls, msgBodyCls, cmdMsgCls)
+                }?.intercept {
+                    val msgBody = args.getOrNull(1)
+                    val cmdMsg = args.getOrNull(2)
+                    val hitType = detectBlockedCommandPayload(cmdMsg, msgBody)
+                    if (shouldDropByHitType(hitType)) {
+                        YLog.info("$TAG: dropped UpdateMessageExtCmdProcessor.M1() hitType=$hitType")
+                        if (hitType == HitType.RECALL) {
+                            showRecallToastDebounced()
+                        }
+                        return@intercept args.firstOrNull()
+                    }
+                    proceed()
+                }
+            }
+            YLog.info("$TAG: hooked UpdateMessageExtCmdProcessor (${updateProcCls.name})")
+        }
+    }
+
+    /**
+     * 轻量兜底 Hook：不修改 contentObj，避免破坏 Gson 序列化导致显示 "null"。
+     */
+    private fun installMessageFallbackHooks(): Result<Unit> = runCatching {
         val loader = targetClassLoader ?: return@runCatching
         val messageClass = MESSAGE_CLASS.toClass(loader)
         val extField = findFieldOrNull(messageClass, "ext")
         val localExtField = findFieldOrNull(messageClass, "localExt")
         val contentField = findFieldOrNull(messageClass, "content")
-        val msgTypeField = findFieldOrNull(messageClass, "msgType")
-        val uuidField = findFieldOrNull(messageClass, "uuid")
         val isSelfMethod = findMethodOrNull(messageClass, "isSelf")
 
-        // 1. 拦截 putExt(Map)
-        messageClass.resolve().firstMethodOrNull {
-            name = "putExt"
-            parameters(Map::class)
-        }?.intercept {
-            snapshotValidMessage(instance, uuidField, contentField, msgTypeField)
-            if (shouldInterceptMessage(instance, uuidField, contentField, isSelfMethod)) {
-                val incoming = args.firstOrNull() as? Map<*, *>
-                if (incoming != null && containsBlockedKey(incoming)) {
-                    val sanitized = LinkedHashMap<String, String>()
-                    var wasRecall = false
-                    for ((k, v) in incoming) {
-                        val key = k as? String ?: continue
-                        val value = v as? String ?: continue
-                        if (key in BLOCKED_EXT_KEYS) {
-                            if (key in RECALL_EXT_KEYS) wasRecall = true
-                        } else {
-                            sanitized[key] = value
-                        }
-                    }
-                    sanitized[EXT_PREVENT_MARK] = "true"
-                    val uuid = readStringField(instance, uuidField)
-                    markPreventedEverywhere(instance, uuid, extField, localExtField)
-                    if (wasRecall) {
-                        onRecallIntercepted(uuid)
-                    }
-                    return@intercept proceed(arrayOf(sanitized))
-                }
-            }
-            proceed()
-        }
-
-        // 2. 拦截 addExt(String, String)
-        messageClass.resolve().firstMethodOrNull {
-            name = "addExt"
-            parameters(String::class, String::class)
-        }?.intercept {
-            snapshotValidMessage(instance, uuidField, contentField, msgTypeField)
-            val key = args.firstOrNull() as? String
-            if (key != null && key in BLOCKED_EXT_KEYS && shouldInterceptMessage(instance, uuidField, contentField, isSelfMethod)) {
-                val uuid = readStringField(instance, uuidField)
-                markPreventedEverywhere(instance, uuid, extField, localExtField)
-                if (key in RECALL_EXT_KEYS) {
-                    onRecallIntercepted(uuid)
-                }
-                return@intercept null
-            }
-            proceed()
-        }
-
-        // 3. 拦截 setExt(ConcurrentHashMap) 及 41.5.0 的 LJJLIIIJJI(ConcurrentHashMap)
-        messageClass.declaredMethods
-            .filter { m ->
-                m.returnType == Void.TYPE &&
-                    m.parameterTypes.size == 1 &&
-                    m.parameterTypes[0] == ConcurrentHashMap::class.java
-            }
-            .forEach { setterMethod ->
-                messageClass.resolve().firstMethodOrNull {
-                    name = setterMethod.name
-                    parameters(ConcurrentHashMap::class)
-                }?.intercept {
-                    snapshotValidMessage(instance, uuidField, contentField, msgTypeField)
-                    if (shouldInterceptMessage(instance, uuidField, contentField, isSelfMethod)) {
-                        @Suppress("UNCHECKED_CAST")
-                        val map = args.firstOrNull() as? ConcurrentHashMap<String, String>
-                        if (map != null) {
-                            val wasRecall = stripBlockedKeys(map)
-                            if (wasRecall != null) {
-                                map[EXT_PREVENT_MARK] = "true"
-                                val uuid = readStringField(instance, uuidField)
-                                markPreventedEverywhere(instance, uuid, extField, localExtField)
-                                if (wasRecall) {
-                                    onRecallIntercepted(uuid)
-                                }
-                            }
-                        }
-                    }
-                    proceed()
-                }
-            }
-
-        // 4. 拦截 setExtStr(String)
-        messageClass.resolve().firstMethodOrNull {
-            name = "setExtStr"
-            parameters(String::class)
-        }?.intercept {
-            snapshotValidMessage(instance, uuidField, contentField, msgTypeField)
-            val rawStr = args.firstOrNull() as? String
-            if (rawStr != null && ConfigManager.message.antiRecallEnabled.value && containsBlockedKeyInRaw(rawStr)) {
-                val uuid = readStringField(instance, uuidField)
-                val content = readStringField(instance, contentField)
-                val hasValid = isValidContent(content) || (uuid != null && savedContents.containsKey(uuid))
-                if (hasValid || content == null) {
-                    val cleaned = stripBlockedKeysFromJson(rawStr)
-                    if (cleaned != null) {
-                        markPreventedEverywhere(instance, uuid, extField, localExtField)
-                        return@intercept proceed(arrayOf(cleaned))
-                    }
-                }
-            }
-            proceed()
-        }
-
-        // 5. 内容写入保护：Message.setContent(String)
-        messageClass.resolve().firstMethodOrNull {
-            name = "setContent"
-            parameters(String::class)
-        }?.intercept {
-            val newContent = args.firstOrNull() as? String
-            val uuid = readStringField(instance, uuidField)
-            val oldContent = readStringField(instance, contentField)
-
-            if (isValidContent(newContent) && uuid != null) {
-                cacheContent(uuid, newContent!!)
-            }
-
-            if (ConfigManager.message.antiRecallEnabled.value && !isValidContent(newContent)) {
-                val cached = if (uuid != null) savedContents[uuid] else null
-                if (isValidContent(oldContent)) {
-                    YLog.debug("$TAG: blocked clearing content on uuid=$uuid (new=$newContent)")
-                    return@intercept null
-                }
-                if (isValidContent(cached)) {
-                    YLog.debug("$TAG: restored cached content in setContent for uuid=$uuid")
-                    return@intercept proceed(arrayOf(cached))
-                }
-            }
-            proceed()
-        }
-
-        // 6. 保护混淆的内容写方法：LJJJJJL(Int, Object) / LJJJJZ(Object) 等
-        messageClass.declaredMethods
-            .filter { m ->
-                m.returnType == Void.TYPE &&
-                    (
-                        (m.parameterTypes.size == 2 && m.parameterTypes[0] == Int::class.javaPrimitiveType && m.parameterTypes[1] == Any::class.java) ||
-                            (m.parameterTypes.size == 1 && m.parameterTypes[0] == Any::class.java && m.name != "equals")
-                        )
-            }
-            .forEach { method ->
-                val params = method.parameterTypes
-                val resolver = if (params.size == 2) {
-                    messageClass.resolve().firstMethodOrNull {
-                        name = method.name
-                        parameters(Int::class, Any::class)
-                    }
-                } else {
-                    messageClass.resolve().firstMethodOrNull {
-                        name = method.name
-                        parameters(Any::class)
-                    }
-                }
-                resolver?.intercept {
-                    if (ConfigManager.message.antiRecallEnabled.value) {
-                        val objArg = if (params.size == 2) args.getOrNull(1) else args.firstOrNull()
-                        val isClearing = objArg == null || (objArg is String && !isValidContent(objArg))
-                        if (isClearing) {
-                            val uuid = readStringField(instance, uuidField)
-                            val oldContent = readStringField(instance, contentField)
-                            if (isPrevented(instance, uuid, extField, localExtField) &&
-                                (isValidContent(oldContent) || (uuid != null && savedContents.containsKey(uuid)))
-                            ) {
-                                YLog.debug("$TAG: blocked clearing contentObj via ${method.name} for uuid=$uuid")
-                                return@intercept null
-                            }
-                        }
-                    }
-                    proceed()
-                }
-            }
-
-        // 7. 保护 msgType / deleted / svrStatus 不被撤回指令篡改
-        messageClass.resolve().firstMethodOrNull {
-            name = "setMsgType"
-            parameters(Int::class)
-        }?.intercept {
-            val newType = args.firstOrNull() as? Int
-            val uuid = readStringField(instance, uuidField)
-            if (newType != null && newType > 0 && uuid != null && !isPrevented(instance, uuid, extField, localExtField)) {
-                savedMsgTypes[uuid] = newType
-            }
-            if (ConfigManager.message.antiRecallEnabled.value && uuid != null && isPrevented(instance, uuid, extField, localExtField)) {
-                val savedType = savedMsgTypes[uuid]
-                if (savedType != null && newType != savedType) {
-                    YLog.debug("$TAG: blocked changing msgType from $savedType to $newType for uuid=$uuid")
-                    return@intercept proceed(arrayOf(savedType))
-                }
-            }
-            proceed()
-        }
-
-        listOf("setDeleted", "setSvrStatus").forEach { statusMethod ->
-            messageClass.resolve().firstMethodOrNull {
-                name = statusMethod
-                parameters(Int::class)
-            }?.intercept {
-                val newVal = args.firstOrNull() as? Int
-                val uuid = readStringField(instance, uuidField)
-                if (ConfigManager.message.antiRecallEnabled.value && newVal == 1 && isPrevented(instance, uuid, extField, localExtField)) {
-                    YLog.debug("$TAG: blocked $statusMethod(1) for prevented uuid=$uuid")
-                    return@intercept null
-                }
-                proceed()
-            }
-        }
-
-        // 8. 读取兜底：Message.isRecalled()
+        // 1. Message.isRecalled()
         messageClass.resolve().firstMethod {
             name = "isRecalled"
             emptyParameters()
         }.intercept {
             val original = proceed() as? Boolean ?: false
-            snapshotValidMessage(instance, uuidField, contentField, msgTypeField)
-            if (!shouldInterceptMessage(instance, uuidField, contentField, isSelfMethod)) {
+            if (!ConfigManager.message.antiRecallEnabled.value) {
+                return@intercept original
+            }
+            if (!ConfigManager.message.antiRecallIncludeSelf.value && isSelfMessage(instance, isSelfMethod)) {
+                return@intercept original
+            }
+            val content = readStringField(instance, contentField)
+            if (content != null && content.contains(RECALL_HIDED_KEYWORD)) {
                 return@intercept original
             }
             val ext = readExtField(instance, extField)
-            val stripped = if (ext != null) stripBlockedKeys(ext) else null
-            if (!original && stripped == null) {
-                return@intercept false
+            if (ext != null && stripBlockedKeys(ext)) {
+                ext[EXT_PREVENT_MARK] = "true"
+                readExtField(instance, localExtField)?.put(EXT_PREVENT_MARK, "true")
             }
-            val uuid = readStringField(instance, uuidField)
-            markPreventedEverywhere(instance, uuid, extField, localExtField)
             false
         }
 
-        // 9. 读取兜底：Message.getExt()
+        // 2. Message.getExt()
         messageClass.resolve().firstMethodOrNull {
             name = "getExt"
             emptyParameters()
         }?.intercept {
             @Suppress("UNCHECKED_CAST")
             val ext = proceed() as? MutableMap<String, String> ?: return@intercept null
-            snapshotValidMessage(instance, uuidField, contentField, msgTypeField)
-            if (shouldInterceptMessage(instance, uuidField, contentField, isSelfMethod)) {
-                val stripped = stripBlockedKeys(ext)
-                if (stripped != null) {
-                    val uuid = readStringField(instance, uuidField)
-                    ext[EXT_PREVENT_MARK] = "true"
-                    markPreventedEverywhere(instance, uuid, extField, localExtField)
+            if (ConfigManager.message.antiRecallEnabled.value || ConfigManager.message.unlockOnceViewMedia.value) {
+                val content = readStringField(instance, contentField)
+                val skip = content != null && content.contains(RECALL_HIDED_KEYWORD)
+                if (!skip && (ConfigManager.message.antiRecallIncludeSelf.value || !isSelfMessage(instance, isSelfMethod))) {
+                    if (stripBlockedKeys(ext)) {
+                        ext[EXT_PREVENT_MARK] = "true"
+                        readExtField(instance, localExtField)?.put(EXT_PREVENT_MARK, "true")
+                    }
                 }
             }
             ext
         }
 
-        // 10. 读取兜底：Message.getExtValue(String)
+        // 3. Message.getExtValue(String)
         messageClass.resolve().firstMethodOrNull {
             name = "getExtValue"
             parameters(String::class)
         }?.intercept {
             val key = args.firstOrNull() as? String
-            if (key != null && key in BLOCKED_EXT_KEYS && shouldInterceptMessage(instance, uuidField, contentField, isSelfMethod)) {
-                return@intercept null
+            if (key != null && isKeyBlockedByConfig(key)) {
+                val content = readStringField(instance, contentField)
+                if (content == null || !content.contains(RECALL_HIDED_KEYWORD)) {
+                    if (ConfigManager.message.antiRecallIncludeSelf.value || !isSelfMessage(instance, isSelfMethod)) {
+                        return@intercept null
+                    }
+                }
             }
             proceed()
         }
 
-        // 11. 读取恢复与文本标记：Message.getContent()
-        messageClass.resolve().firstMethodOrNull {
-            name = "getContent"
-            emptyParameters()
-        }?.intercept {
-            var content = proceed() as? String
-            val uuid = readStringField(instance, uuidField)
-
-            if (isValidContent(content) && uuid != null) {
-                cacheContent(uuid, content!!)
-                readIntField(instance, msgTypeField)?.takeIf { it > 0 }?.let { savedMsgTypes[uuid] = it }
-            } else if (ConfigManager.message.antiRecallEnabled.value && uuid != null) {
-                val cached = savedContents[uuid]
-                if (isValidContent(cached)) {
-                    content = cached
-                    runCatching { contentField?.set(instance, cached) }
-                }
-            }
-
-            if (content == null || !ConfigManager.message.antiRecallEnabled.value || !ConfigManager.message.antiRecallAppendTag.value) {
-                return@intercept content
-            }
-            if (!isValidContent(content)) {
-                return@intercept content
-            }
-            if (!isPrevented(instance, uuid, extField, localExtField)) {
-                return@intercept content
-            }
-            appendRecalledSuffixToJsonText(content)
-        }
-
-        // 12. 回调拦截：GlobalMsgObserver.onRecallMessage(Message)
+        // 4. GlobalMsgObserver.onRecallMessage(Message)
         GLOBAL_MSG_OBSERVER_CLASS.toClassOrNull(loader)?.resolve()?.firstMethodOrNull {
             name = "onRecallMessage"
             parameters(messageClass)
         }?.intercept {
             val message = args.firstOrNull() ?: return@intercept proceed()
-            snapshotValidMessage(message, uuidField, contentField, msgTypeField)
-            if (!shouldInterceptMessage(message, uuidField, contentField, isSelfMethod)) {
+            if (!ConfigManager.message.antiRecallEnabled.value) {
                 return@intercept proceed()
             }
-            val uuid = readStringField(message, uuidField)
-            val ext = readExtField(message, extField)
-            if (ext != null) {
-                stripBlockedKeys(ext)
-                ext[EXT_PREVENT_MARK] = "true"
+            if (!ConfigManager.message.antiRecallIncludeSelf.value && isSelfMessage(message, isSelfMethod)) {
+                return@intercept proceed()
             }
-            markPreventedEverywhere(message, uuid, extField, localExtField)
-            onRecallIntercepted(uuid)
+            val content = readStringField(message, contentField)
+            if (content != null && content.contains(RECALL_HIDED_KEYWORD)) {
+                return@intercept proceed()
+            }
+            readExtField(message, extField)?.let {
+                stripBlockedKeys(it)
+                it[EXT_PREVENT_MARK] = "true"
+            }
+            showRecallToastDebounced()
             null
         }
 
-        YLog.info("$TAG: full-pipeline message anti-recall & content-preservation hooks installed")
+        YLog.info("$TAG: message fallback hooks installed")
     }
 
     private fun installUnlockOnceViewMediaHooks(): Result<Unit> = runCatching {
         val loader = targetClassLoader ?: return@runCatching
 
         // 1. 解除 StoryPictureContent / StoryVideoContent / TextContent 的 isOnceView 标记
-        //    使其作为普通私信图片/视频打开：支持多次查看、原生保存到相册、不触发一次性销毁流程
         ONCE_VIEW_CONTENT_CLASSES.forEach { contentClsName ->
             val contentCls = contentClsName.toClassOrNull(loader) ?: return@forEach
             val isOnceViewField = findFieldOrNull(contentCls, "isOnceView") ?: return@forEach
@@ -470,7 +335,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
                 }
         }
 
-        // 2. 拦截 /im/read_once/has_read 与 /im/read_once/mark 上报，防止服务端标记已读并撤回
+        // 2. 拦截 /im/read_once/has_read 与 /im/read_once/mark 上报
         SS_HTTP_CALL_CLASS.toClassOrNull(loader)?.let { callCls ->
             val requestMethod = findMethodOrNull(callCls, "request")
             callCls.resolve().firstMethodOrNull {
@@ -494,7 +359,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             }
         }
 
-        // 3. 清除 FLAG_SECURE，允许浏览仅看一次照片/视频时自由截屏与录屏
+        // 3. 清除 FLAG_SECURE，允许自由截屏与录屏
         Window::class.java.resolve().firstMethodOrNull {
             name = "setFlags"
             parameters(Int::class, Int::class)
@@ -527,13 +392,6 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         YLog.info("$TAG: unlock once-view media hooks installed")
     }
 
-    private fun isBlockedReadOnceCall(callObj: Any, requestMethod: Method?): Boolean = runCatching {
-        val request = requestMethod?.invoke(callObj) ?: return@runCatching false
-        val getUrlMethod = findMethodOrNull(request.javaClass, "getUrl") ?: return@runCatching false
-        val url = getUrlMethod.invoke(request) as? String ?: return@runCatching false
-        BLOCKED_READ_ONCE_PATHS.any { url.contains(it) }
-    }.getOrDefault(false)
-
     private fun installDisableReadReceiptHook(): Result<Unit> = runCatching {
         val loader = targetClassLoader ?: return@runCatching
         val modelClass = CONVERSATION_LIST_MODEL_CLASS.toClassOrNull(loader) ?: return@runCatching
@@ -542,7 +400,6 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             parameters(String::class)
         }?.intercept {
             if (ConfigManager.message.disableReadReceipt.value) {
-                YLog.debug("$TAG: blocked markConversationRead(String)")
                 return@intercept null
             }
             proceed()
@@ -552,7 +409,6 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
             parameters(String::class, Long::class)
         }?.intercept {
             if (ConfigManager.message.disableReadReceipt.value) {
-                YLog.debug("$TAG: blocked markConversationRead(String, Long)")
                 return@intercept null
             }
             proceed()
@@ -587,144 +443,64 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         }
     }
 
-    private fun snapshotValidMessage(
-        message: Any,
-        uuidField: Field?,
-        contentField: Field?,
-        msgTypeField: Field?
-    ) {
-        val uuid = readStringField(message, uuidField) ?: return
-        val content = readStringField(message, contentField)
-        if (isValidContent(content)) {
-            cacheContent(uuid, content!!)
-        }
-        val msgType = readIntField(message, msgTypeField)
-        if (msgType != null && msgType > 0 && !savedMsgTypes.containsKey(uuid)) {
-            savedMsgTypes[uuid] = msgType
-        }
+    private enum class HitType {
+        NONE,
+        RECALL,
+        ONCE_VIEW_DESTROY
     }
 
-    private fun cacheContent(uuid: String, content: String) {
-        if (savedContents.size > MAX_CACHE_SIZE) {
-            savedContents.clear()
-            savedMsgTypes.clear()
+    private fun detectBlockedCommandPayload(cmdMsg: Any?, msgBody: Any?): HitType {
+        val dump = buildString {
+            runCatching { if (cmdMsg != null) append(cmdMsg.toString()) }
+            runCatching { if (msgBody != null) append(msgBody.toString()) }
         }
-        savedContents[uuid] = content
+        if (dump.isEmpty()) return HitType.NONE
+        if (RECALL_EXT_KEYS.any { dump.contains(it) }) {
+            return HitType.RECALL
+        }
+        if (ONCE_VIEW_DESTROY_EXT_KEYS.any { dump.contains(it) }) {
+            return HitType.ONCE_VIEW_DESTROY
+        }
+        return HitType.NONE
     }
 
-    private fun isValidContent(content: String?): Boolean {
-        if (content.isNullOrBlank()) return false
-        val trimmed = content.trim()
-        if (trimmed == "{}" || trimmed == "null") return false
-        if (trimmed.contains(RECALL_HIDED_KEYWORD)) return false
-        return true
+    private fun shouldDropByHitType(hitType: HitType): Boolean = when (hitType) {
+        HitType.RECALL -> ConfigManager.message.antiRecallEnabled.value
+        HitType.ONCE_VIEW_DESTROY -> ConfigManager.message.unlockOnceViewMedia.value || ConfigManager.message.antiRecallEnabled.value
+        HitType.NONE -> false
     }
 
-    private fun shouldInterceptMessage(
-        message: Any,
-        uuidField: Field?,
-        contentField: Field?,
-        isSelfMethod: Method?
-    ): Boolean {
-        if (!ConfigManager.message.antiRecallEnabled.value) {
-            return false
+    private fun createEmptyCmdResult(returnType: Class<*>): Any? = runCatching {
+        returnType.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+    }.getOrNull()
+
+    private fun isKeyBlockedByConfig(key: String): Boolean {
+        if (key in RECALL_EXT_KEYS && ConfigManager.message.antiRecallEnabled.value) return true
+        if (key in ONCE_VIEW_DESTROY_EXT_KEYS &&
+            (ConfigManager.message.unlockOnceViewMedia.value || ConfigManager.message.antiRecallEnabled.value)
+        ) {
+            return true
         }
-        val uuid = readStringField(message, uuidField)
-        val content = readStringField(message, contentField)
-        if (content != null && content.contains(RECALL_HIDED_KEYWORD) && (uuid == null || !savedContents.containsKey(uuid))) {
-            return false
-        }
-        if (!ConfigManager.message.antiRecallIncludeSelf.value && isSelfMessage(message, isSelfMethod)) {
-            return false
-        }
-        return true
+        return false
     }
 
-    private fun containsBlockedKey(map: Map<*, *>): Boolean = BLOCKED_EXT_KEYS.any { map.containsKey(it) }
-
-    private fun containsBlockedKeyInRaw(raw: String): Boolean = BLOCKED_EXT_KEYS.any { raw.contains(it) }
-
-    private fun stripBlockedKeys(map: MutableMap<String, String>): Boolean? {
+    private fun stripBlockedKeys(map: MutableMap<String, String>): Boolean {
         var matched = false
-        var wasRecall = false
         for (key in BLOCKED_EXT_KEYS) {
-            if (map.containsKey(key)) {
+            if (isKeyBlockedByConfig(key) && map.containsKey(key)) {
                 map.remove(key)
                 matched = true
-                if (key in RECALL_EXT_KEYS) {
-                    wasRecall = true
-                }
             }
         }
-        return if (matched) wasRecall else null
+        return matched
     }
 
-    private fun stripBlockedKeysFromJson(raw: String): String? {
-        if (!raw.startsWith("{")) return null
-        return runCatching {
-            val json = JSONObject(raw)
-            var changed = false
-            for (key in BLOCKED_EXT_KEYS) {
-                if (json.has(key)) {
-                    json.remove(key)
-                    changed = true
-                }
-            }
-            if (!changed) return null
-            json.put(EXT_PREVENT_MARK, "true")
-            json.toString()
-        }.getOrNull()
-    }
-
-    private fun markPreventedEverywhere(
-        message: Any,
-        uuid: String?,
-        extField: Field?,
-        localExtField: Field?
-    ) {
-        if (uuid != null) {
-            if (preventedUuids.size > MAX_CACHE_SIZE) {
-                preventedUuids.clear()
-            }
-            preventedUuids.add(uuid)
-        }
-        runCatching { readExtField(message, extField)?.put(EXT_PREVENT_MARK, "true") }
-        runCatching { readExtField(message, localExtField)?.put(EXT_PREVENT_MARK, "true") }
-    }
-
-    private fun isPrevented(
-        message: Any,
-        uuid: String?,
-        extField: Field?,
-        localExtField: Field?
-    ): Boolean {
-        if (uuid != null && preventedUuids.contains(uuid)) return true
-        if (readExtField(message, extField)?.get(EXT_PREVENT_MARK) == "true") return true
-        return readExtField(message, localExtField)?.get(EXT_PREVENT_MARK) == "true"
-    }
-
-    private fun onRecallIntercepted(uuid: String?) {
-        YLog.info("$TAG: intercepted recall message, uuid=$uuid, hasCachedContent=${uuid != null && savedContents.containsKey(uuid)}")
-        if (ConfigManager.message.antiRecallShowToast.value) {
-            showRecallToastOnce(uuid)
-        }
-    }
-
-    private fun appendRecalledSuffixToJsonText(content: String): String {
-        if (!content.startsWith("{") || !content.contains("\"text\"")) {
-            return content
-        }
-        return runCatching {
-            val json = JSONObject(content)
-            if (!json.has("text")) return content
-            val text = json.optString("text", "")
-            if (text.isEmpty() || text.endsWith(RECALLED_SUFFIX)) {
-                return content
-            }
-            json.put("text", text + RECALLED_SUFFIX)
-            json.toString()
-        }.getOrDefault(content)
-    }
+    private fun isBlockedReadOnceCall(callObj: Any, requestMethod: Method?): Boolean = runCatching {
+        val request = requestMethod?.invoke(callObj) ?: return@runCatching false
+        val getUrlMethod = findMethodOrNull(request.javaClass, "getUrl") ?: return@runCatching false
+        val url = getUrlMethod.invoke(request) as? String ?: return@runCatching false
+        BLOCKED_READ_ONCE_PATHS.any { url.contains(it) }
+    }.getOrDefault(false)
 
     @Suppress("UNCHECKED_CAST")
     private fun readExtField(message: Any, field: Field?): MutableMap<String, String>? = runCatching {
@@ -735,21 +511,15 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         field?.get(message) as? String
     }.getOrNull()
 
-    private fun readIntField(message: Any, field: Field?): Int? = runCatching {
-        field?.get(message) as? Int
-    }.getOrNull()
-
     private fun isSelfMessage(message: Any, isSelfMethod: Method?): Boolean = runCatching {
         isSelfMethod?.invoke(message) as? Boolean ?: false
     }.getOrDefault(false)
 
-    private fun showRecallToastOnce(uuid: String?) {
-        if (uuid != null && !toastedUuids.add(uuid)) {
-            return
-        }
-        if (toastedUuids.size > 200) {
-            toastedUuids.clear()
-        }
+    private fun showRecallToastDebounced() {
+        if (!ConfigManager.message.antiRecallShowToast.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastToastTimeMs < 1500L) return
+        lastToastTimeMs = now
         val ctx = targetApplication ?: return
         mainHandler.post {
             runCatching {
