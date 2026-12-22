@@ -201,21 +201,7 @@ class MainActivity : ComponentActivity() {
                             return@collect
                         }
 
-                        val shouldVerify = !(
-                            BuildConfig.DEBUG ||
-                                (langCode != Locale.CHINESE.language) ||
-                                ConfigManager.module.lastVerifiedVersion.value == BuildConfig.VERSION_CODE
-                            )
-
-                        val target = if (navKey is AppRoutes.Settings && shouldVerify) {
-                            YLog.info("verification required, redirecting for verification")
-
-                            pendingNavKey = navKey
-                            AppRoutes.Verification
-                        } else {
-                            navKey
-                        }
-                        backstack.add(target)
+                        backstack.add(navKey)
                         navFlow.resetReplayCache()
                     }
                 }
