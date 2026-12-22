@@ -179,16 +179,25 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private fun installDisableReadReceiptHook(): Result<Unit> = runCatching {
         val loader = hostClassLoader ?: return@runCatching
         val modelClass = CONVERSATION_LIST_MODEL_CLASS.toClassOrNull(loader) ?: return@runCatching
-        modelClass.resolve().method {
+        modelClass.resolve().firstMethodOrNull {
             name = "markConversationRead"
-        }.forEach { method ->
-            method.intercept {
-                if (ConfigManager.message.disableReadReceipt.value) {
-                    YLog.debug("$TAG: blocked markConversationRead")
-                    return@intercept null
-                }
-                proceed()
+            parameters(String::class)
+        }?.intercept {
+            if (ConfigManager.message.disableReadReceipt.value) {
+                YLog.debug("$TAG: blocked markConversationRead(String)")
+                return@intercept null
             }
+            proceed()
+        }
+        modelClass.resolve().firstMethodOrNull {
+            name = "markConversationRead"
+            parameters(String::class, Long::class)
+        }?.intercept {
+            if (ConfigManager.message.disableReadReceipt.value) {
+                YLog.debug("$TAG: blocked markConversationRead(String, Long)")
+                return@intercept null
+            }
+            proceed()
         }
         YLog.info("$TAG: disable read receipt hook installed")
     }
@@ -196,28 +205,27 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private fun installDisableTypingStatusHook(): Result<Unit> = runCatching {
         val loader = hostClassLoader ?: return@runCatching
         val sdkContextClass = IM_SDK_CONTEXT_CLASS.toClassOrNull(loader) ?: return@runCatching
-        sdkContextClass.resolve().method {
+        sdkContextClass.resolve().firstMethodOrNull {
             name = "getAB"
-        }.forEach { method ->
-            method.intercept {
-                val abDepend = proceed() ?: return@intercept null
-                val implClass = abDepend.javaClass
-                if (hookedInputStatusClasses.add(implClass.name)) {
-                    runCatching {
-                        implClass.resolve().firstMethodOrNull {
-                            name = "enableSendInputStatus"
-                            emptyParameters()
-                        }?.intercept {
-                            if (ConfigManager.message.disableTypingStatus.value) {
-                                return@intercept false
-                            }
-                            proceed()
+            emptyParameters()
+        }?.intercept {
+            val abDepend = proceed() ?: return@intercept null
+            val implClass = abDepend.javaClass
+            if (hookedInputStatusClasses.add(implClass.name)) {
+                runCatching {
+                    implClass.resolve().firstMethodOrNull {
+                        name = "enableSendInputStatus"
+                        emptyParameters()
+                    }?.intercept {
+                        if (ConfigManager.message.disableTypingStatus.value) {
+                            return@intercept false
                         }
-                        YLog.info("$TAG: hooked enableSendInputStatus on ${implClass.name}")
+                        proceed()
                     }
+                    YLog.info("$TAG: hooked enableSendInputStatus on ${implClass.name}")
                 }
-                abDepend
             }
+            abDepend
         }
     }
 
