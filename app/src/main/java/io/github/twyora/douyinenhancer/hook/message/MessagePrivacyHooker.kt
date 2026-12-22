@@ -48,14 +48,14 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     private val hookedInputStatusClasses = Collections.synchronizedSet(HashSet<String>())
 
     @Volatile
-    private var hostApplication: Application? = null
+    private var targetApplication: Application? = null
 
     fun init(application: Application) {
-        hostApplication = application
+        targetApplication = application
     }
 
-    private val hostClassLoader: ClassLoader?
-        get() = hostApplication?.classLoader
+    private val targetClassLoader: ClassLoader?
+        get() = targetApplication?.classLoader
 
     override fun onHook() {
         installMessageAntiRecallHooks().onFailure {
@@ -70,7 +70,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     }
 
     private fun installMessageAntiRecallHooks(): Result<Unit> = runCatching {
-        val loader = hostClassLoader ?: return@runCatching
+        val loader = targetClassLoader ?: return@runCatching
         val messageClass = MESSAGE_CLASS.toClass(loader)
         val getExtMethod = findMethodOrNull(messageClass, "getExt")
         val getLocalExtMethod = findMethodOrNull(messageClass, "getLocalExt")
@@ -177,7 +177,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     }
 
     private fun installDisableReadReceiptHook(): Result<Unit> = runCatching {
-        val loader = hostClassLoader ?: return@runCatching
+        val loader = targetClassLoader ?: return@runCatching
         val modelClass = CONVERSATION_LIST_MODEL_CLASS.toClassOrNull(loader) ?: return@runCatching
         modelClass.resolve().firstMethodOrNull {
             name = "markConversationRead"
@@ -203,7 +203,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
     }
 
     private fun installDisableTypingStatusHook(): Result<Unit> = runCatching {
-        val loader = hostClassLoader ?: return@runCatching
+        val loader = targetClassLoader ?: return@runCatching
         val sdkContextClass = IM_SDK_CONTEXT_CLASS.toClassOrNull(loader) ?: return@runCatching
         sdkContextClass.resolve().firstMethodOrNull {
             name = "getAB"
@@ -296,7 +296,7 @@ object MessagePrivacyHooker : DouyinBaseHooker() {
         if (toastedUuids.size > 200) {
             toastedUuids.clear()
         }
-        val ctx = hostApplication ?: return
+        val ctx = targetApplication ?: return
         mainHandler.post {
             runCatching {
                 Toast.makeText(ctx, "已拦截一条撤回消息", Toast.LENGTH_SHORT).show()
