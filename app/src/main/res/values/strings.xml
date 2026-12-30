@@ -39,7 +39,7 @@
     <string name="pref_save_preserve_offline_cache_title">Preserve Offline Cache</string>
     <string name="pref_save_preserve_offline_cache_summary">Prevents invalidated offline posts from being removed</string>
     <string name="pref_save_unlimited_offline_cache_count_title">Remove Offline Cache Limit</string>
-    <string name="pref_save_unlimited_offline_cache_count_summary">Sets a high maximum number of offline cached posts</string>
+    <string name="pref_save_unlimited_offline_cache_count_hint">Set to 0 or less to disable this feature</string>
 
     <string name="pref_category_feed">Feed</string>
     <string name="pref_feed_disable_double_tap_digg_title">Disable double-tap digg</string>
@@ -59,6 +59,8 @@
     <string name="pref_feed_purify_share_link_summary">Keep only the link text when copying share links</string>
     <string name="pref_feed_block_auto_replay_title">Block Auto Replay</string>
     <string name="pref_feed_block_auto_replay_summary">Pause video once playback completes</string>
+    <string name="pref_toggle_autoplay_title">Toggle autoplay</string>
+    <string name="pref_toggle_autoplay_summary">Toggle autoplay once after a cold start</string>
     <string name="pref_feed_block_resume_playback_title">Block Resume Playback</string>
     <string name="pref_feed_block_resume_playback_summary">Prevent automatic video resumption when returning to the foreground</string>
     <string name="pref_feed_keep_inherited_speed_title">Keep Playback Speed</string>
@@ -69,6 +71,8 @@
     <string name="pref_ui_hide_follow_button_summary">Hide the follow button on the playback page</string>
     <string name="pref_ui_keep_clean_mode_title">Keep Clean Mode</string>
     <string name="pref_ui_keep_clean_mode_summary">Do not exit clean mode when switching feeds</string>
+    <string name="pref_ui_immersive_bottom_bar_title">Immersive Bottom Bar</string>
+    <string name="pref_ui_immersive_bottom_bar_summary">Allow content to extend behind the bottom bar</string>
     <string name="recommended_feed_filter_main_switch_title">Main switch</string>
     <string name="recommended_feed_filter_main_switch_summary">Turn on to use recommended feed filtering features</string>
     <string name="recommended_feed_filter_block_followed_author_title">Hide content from followed creators</string>
@@ -78,10 +82,10 @@
     <string name="recommended_feed_filter_block_ecom_aweme_summary">Attempt to block e-commerce promotions in the feed (Experimental)</string>
     <string name="recommended_feed_filter_block_groupon_large_card_title">✦ Block group-buying cards</string>
     <string name="recommended_feed_filter_block_groupon_large_card_summary">Attempt to block large group-buying event cards in the feed (Experimental)</string>
-    <string name="recommended_feed_filter_block_live_title">✦ Block livestreams</string>
-    <string name="recommended_feed_filter_block_live_summary">Attempt to block livestream content in the feed (Experimental)</string>
-    <string name="recommended_feed_filter_block_multi_image_title">✦ Block multi-image posts</string>
-    <string name="recommended_feed_filter_block_multi_image_summary">Attempt to block multi-image posts in the feed (Experimental)</string>
+    <string name="recommended_feed_filter_block_live_title">Block livestreams</string>
+    <string name="recommended_feed_filter_block_live_summary">Attempt to block livestream content in the feed</string>
+    <string name="recommended_feed_filter_block_multi_image_title">Block multi-image posts</string>
+    <string name="recommended_feed_filter_block_multi_image_summary">Attempt to block multi-image posts in the feed</string>
     <string name="recommended_feed_filter_hide_by_duration_title">Hide videos by duration (ms)</string>
     <string name="recommended_feed_filter_hide_by_short_duration">Hide shorter than</string>
     <string name="recommended_feed_filter_hide_by_long_duration">Hide longer than</string>
@@ -268,7 +272,7 @@
     <string name="pref_about_build_time_title">Build Time</string>
     <string name="unknown">Unknown</string>
     <string name="pref_about_back_then_title">Back Then🎵</string>
-    <string name="pref_about_back_then_summary">尤加利盆栽 像一场意外\n那天在人海 你转身离开\n我想不起来 怎么回到家门外\n买了盆栽\n也许这样还有爱可以灌溉\n还有存活的未来可以依赖\n整理好有些回忆别打开\n装箱封起来🎵</string>
+    <string name="pref_about_back_then_summary">时间 差一点 刚好 慢一点 不妙\n美丽的失误\n伤了你 伤了我\n才学会彼此呵护ooh\n爱情缺一步 恰巧多一步 到老\n好比这领悟\n让我们把握失重前幸福🎵</string>
 
     <string name="success">Success</string>
     <string name="failed">Failed</string>

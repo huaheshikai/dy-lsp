@@ -40,7 +40,7 @@
     <string name="pref_save_preserve_offline_cache_title">保留离线缓存</string>
     <string name="pref_save_preserve_offline_cache_summary">阻止清理失效的离线缓存作品</string>
     <string name="pref_save_unlimited_offline_cache_count_title">解除离线缓存数量限制</string>
-    <string name="pref_save_unlimited_offline_cache_count_summary">将离线缓存上限设为较大值</string>
+    <string name="pref_save_unlimited_offline_cache_count_hint">小于等于0的数值将被视为关闭此功能</string>
 
     <string name="pref_category_feed">内容</string>
     <string name="pref_feed_disable_double_tap_digg_title">禁用双击点赞</string>
@@ -60,6 +60,8 @@
     <string name="pref_feed_purify_share_link_summary">复制分享链接时仅保留链接文本</string>
     <string name="pref_feed_block_auto_replay_title">阻止自动重播</string>
     <string name="pref_feed_block_auto_replay_summary">在视频播放完毕之后自动暂停视频</string>
+    <string name="pref_toggle_autoplay_title">自动切换连播</string>
+    <string name="pref_toggle_autoplay_summary">冷启动后自动翻转一次连播状态</string>
     <string name="pref_feed_block_resume_playback_title">阻止恢复播放</string>
     <string name="pref_feed_block_resume_playback_summary">返回前台时不主动恢复视频播放</string>
     <string name="pref_feed_keep_inherited_speed_title">保留播放倍速</string>
@@ -70,6 +72,8 @@
     <string name="pref_ui_hide_follow_button_summary">隐藏播放页的关注按钮</string>
     <string name="pref_ui_keep_clean_mode_title">保持清屏模式</string>
     <string name="pref_ui_keep_clean_mode_summary">切换内容时，不主动退出清屏模式</string>
+    <string name="pref_ui_immersive_bottom_bar_title">底栏沉浸</string>
+    <string name="pref_ui_immersive_bottom_bar_summary">允许内容延伸至底栏区域</string>
     <string name="recommended_feed_filter_main_switch_title">总开关</string>
     <string name="recommended_feed_filter_main_switch_summary">开启后可以使用推荐流过滤功能</string>
     <string name="recommended_feed_filter_block_followed_author_title">隐藏已关注作者的内容</string>
@@ -79,10 +83,10 @@
     <string name="recommended_feed_filter_block_ecom_aweme_summary">尝试屏蔽推荐流中的电商带货推广（实验性功能）</string>
     <string name="recommended_feed_filter_block_groupon_large_card_title">✦ 屏蔽团购卡片</string>
     <string name="recommended_feed_filter_block_groupon_large_card_summary">尝试屏蔽推荐流中的团购活动大卡片（实验性功能）</string>
-    <string name="recommended_feed_filter_block_live_title">✦ 屏蔽直播</string>
-    <string name="recommended_feed_filter_block_live_summary">尝试屏蔽推荐流中的直播内容（实验性功能）</string>
-    <string name="recommended_feed_filter_block_multi_image_title">✦ 屏蔽图文</string>
-    <string name="recommended_feed_filter_block_multi_image_summary">尝试屏蔽推荐流中的图文内容（实验性功能）</string>
+    <string name="recommended_feed_filter_block_live_title">屏蔽直播</string>
+    <string name="recommended_feed_filter_block_live_summary">尝试屏蔽推荐流中的直播内容</string>
+    <string name="recommended_feed_filter_block_multi_image_title">屏蔽图文</string>
+    <string name="recommended_feed_filter_block_multi_image_summary">尝试屏蔽推荐流中的图文内容</string>
     <string name="recommended_feed_filter_hide_by_duration_title">隐藏指定时长的视频（毫秒）</string>
     <string name="recommended_feed_filter_hide_by_short_duration">隐藏视频时长小于</string>
     <string name="recommended_feed_filter_hide_by_long_duration">隐藏视频时长大于</string>
@@ -267,7 +271,7 @@
     <string name="pref_about_telegram_summary">点击加入 TG 频道</string>
     <string name="pref_about_build_time_title">构建时间</string>
     <string name="pref_about_back_then_title">作者当时🎵</string>
-    <string name="pref_about_back_then_summary">尤加利盆栽 像一场意外\n那天在人海 你转身离开\n我想不起来 怎么回到家门外\n买了盆栽\n也许这样还有爱可以灌溉\n还有存活的未来可以依赖\n整理好有些回忆别打开\n装箱封起来🎵</string>
+    <string name="pref_about_back_then_summary">时间 差一点 刚好 慢一点 不妙\n美丽的失误\n伤了你 伤了我\n才学会彼此呵护ooh\n爱情缺一步 恰巧多一步 到老\n好比这领悟\n让我们把握失重前幸福🎵</string>
 
     <string name="success">成功</string>
     <string name="failed">失败</string>

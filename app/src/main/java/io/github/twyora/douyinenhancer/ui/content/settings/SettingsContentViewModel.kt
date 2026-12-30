@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import org.erdtman.jcs.JsonCanonicalizer
 import org.json.JSONArray
@@ -80,18 +79,20 @@ class SettingsContentViewModel : ViewModel() {
 
     private val saveConfig = with(ConfigManager.save) {
         combine(
-            purifyCommentImage.observe(),
-            unlockCommentEmoji.observe(),
-            downloadCommentAudio.observe(),
-            feedVideoRemoveWatermark.observe(),
-            feedMultiImageRemoveWatermark.observe(),
-            feedDownloadBypass.observe(),
-            unfilterTodayPubDownload.observe(),
-            preserveOfflineCache.observe(),
-            offlineCacheCountLimit.observe().map {
-                it > 0
-            }
-        ) { values ->
+            combine(
+                purifyCommentImage.observe(),
+                unlockCommentEmoji.observe(),
+                downloadCommentAudio.observe(),
+                feedVideoRemoveWatermark.observe(),
+                feedMultiImageRemoveWatermark.observe(),
+                feedDownloadBypass.observe(),
+                unfilterTodayPubDownload.observe(),
+                preserveOfflineCache.observe()
+            ) { values ->
+                values
+            },
+            offlineCacheCountLimit.observe()
+        ) { values, limit ->
             SettingsContentSaveConfig(
                 purifyCommentImage = values[0],
                 unlockCommentEmoji = values[1],
@@ -101,7 +102,7 @@ class SettingsContentViewModel : ViewModel() {
                 bypassVideoDownload = values[5],
                 unfilterTodayPubDownload = values[6],
                 preserveOfflineCache = values[7],
-                unlimitedOfflineCacheCount = values[8]
+                offlineCacheCountLimit = limit
             )
         }
     }
@@ -117,7 +118,8 @@ class SettingsContentViewModel : ViewModel() {
             purifyShareLink.observe(),
             blockAutoReplay.observe(),
             blockResumePlayback.observe(),
-            keepInheritedSpeed.observe()
+            keepInheritedSpeed.observe(),
+            toggleAutoPlay.observe()
         ) { values ->
             SettingsContentFeedConfig(
                 disableDoubleTapDigg = values[0],
@@ -129,7 +131,8 @@ class SettingsContentViewModel : ViewModel() {
                 purifyShareLink = values[6],
                 blockAutoReplay = values[7],
                 blockAutoResumePlayback = values[8],
-                keepInheritedSpeed = values[9]
+                keepInheritedSpeed = values[9],
+                toggleAutoPlay = values[10]
             )
         }
     }
@@ -138,12 +141,14 @@ class SettingsContentViewModel : ViewModel() {
         combine(
             keepDanmakuVisible.observe(),
             hideFollowButton.observe(),
-            keepCleanMode.observe()
-        ) { keepDanmakuVisible, hideFollowButton, keepCleanMode ->
+            keepCleanMode.observe(),
+            immersiveBottomBar.observe()
+        ) { keepDanmakuVisible, hideFollowButton, keepCleanMode, immersiveBottomBar ->
             SettingsContentUiConfig(
                 keepDanmakuVisible = keepDanmakuVisible,
                 hideFollowButton = hideFollowButton,
-                keepCleanMode = keepCleanMode
+                keepCleanMode = keepCleanMode,
+                immersiveBottomBar = immersiveBottomBar
             )
         }
     }
@@ -197,7 +202,7 @@ class SettingsContentViewModel : ViewModel() {
                     removeMultiImageWatermark = feedMultiImageRemoveWatermark.defValue,
                     unfilterTodayPubDownload = unfilterTodayPubDownload.defValue,
                     preserveOfflineCache = preserveOfflineCache.defValue,
-                    unlimitedOfflineCacheCount = offlineCacheCountLimit.defValue > 0
+                    offlineCacheCountLimit = offlineCacheCountLimit.defValue
                 )
             },
             feedState = with(ConfigManager.feed) {
@@ -210,6 +215,7 @@ class SettingsContentViewModel : ViewModel() {
                     forceDescTimeVisible = forceDescTimeVisible.defValue,
                     purifyShareLink = purifyShareLink.defValue,
                     blockAutoReplay = blockAutoReplay.defValue,
+                    toggleAutoPlay = toggleAutoPlay.defValue,
                     blockAutoResumePlayback = blockResumePlayback.defValue,
                     keepInheritedSpeed = keepInheritedSpeed.defValue
                 )
@@ -218,7 +224,8 @@ class SettingsContentViewModel : ViewModel() {
                 SettingsContentUiConfig(
                     keepDanmakuVisible = keepDanmakuVisible.defValue,
                     hideFollowButton = hideFollowButton.defValue,
-                    keepCleanMode = keepCleanMode.defValue
+                    keepCleanMode = keepCleanMode.defValue,
+                    immersiveBottomBar = immersiveBottomBar.defValue
                 )
             },
             moduleState = SettingsContentModuleConfig(
@@ -458,12 +465,8 @@ class SettingsContentViewModel : ViewModel() {
         ConfigManager.save.preserveOfflineCache.value = enable
     }
 
-    fun setUnlimitedOfflineCacheCount(enable: Boolean) {
-        ConfigManager.save.offlineCacheCountLimit.value = if (enable) {
-            Int.MAX_VALUE
-        } else {
-            0
-        }
+    fun setOfflineCacheCountLimit(limit: Int) {
+        ConfigManager.save.offlineCacheCountLimit.value = limit
     }
 
     fun setDisableDoubleTapDigg(enable: Boolean) {
@@ -480,6 +483,10 @@ class SettingsContentViewModel : ViewModel() {
 
     fun setBlockAutoReplay(enable: Boolean) {
         ConfigManager.feed.blockAutoReplay.value = enable
+    }
+
+    fun setToggleAutoPlay(enable: Boolean) {
+        ConfigManager.feed.toggleAutoPlay.value = enable
     }
 
     fun setBlockResumePlayback(enable: Boolean) {
@@ -516,6 +523,10 @@ class SettingsContentViewModel : ViewModel() {
 
     fun setKeepCleanMode(enable: Boolean) {
         ConfigManager.ui.keepCleanMode.value = enable
+    }
+
+    fun setImmersiveBottomBar(enable: Boolean) {
+        ConfigManager.ui.immersiveBottomBar.value = enable
     }
 
     fun setHiddenFeature(enable: Boolean) {

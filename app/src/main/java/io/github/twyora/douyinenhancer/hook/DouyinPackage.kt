@@ -174,6 +174,11 @@ class DouyinPackage(private val classLoader: ClassLoader, context: Context) {
     val shareLinkHelper = ShareLinkHelperModule(hookInfo.shareLinkHelper, classLoader)
     val safetyControlManager = SafetyControlManagerModule(hookInfo.safetyControlManager, classLoader)
     val offlineKevaUtils = OfflineKevaUtilsModule(hookInfo.offlineKevaUtils, classLoader)
+    val feedAutoPlayBridge = FeedAutoPlayBridgeModule(hookInfo.feedAutoPlayBridge, classLoader)
+    val autoPlayViewModel = AutoPlayViewModelModule(hookInfo.autoPlayViewModel, classLoader)
+    val autoPlayViewModelProvider = AutoPlayViewModelProviderModule(hookInfo.autoPlayViewModelProvider, classLoader)
+    val mainBottomTabViewNew = MainBottomTabViewNewModule(hookInfo.mainBottomTabViewNew, classLoader)
+    val mainPageBottomSpaceHelper = MainPageBottomSpaceHelperModule(hookInfo.mainPageBottomSpaceHelper, classLoader)
 
     class CommentImageStructModule internal constructor(
         private val configs: Configs.CommentImageStruct,
@@ -1258,6 +1263,83 @@ class DouyinPackage(private val classLoader: ClassLoader, context: Context) {
         fun getCacheCount() = Method(
             configs.getCacheCount.nameOrNull,
             configs.getCacheCount.parameters.valuesListOrNull
+        )
+    }
+
+    class FeedAutoPlayBridgeModule internal constructor(
+        private val configs: Configs.FeedAutoPlayBridge,
+        private val classLoader: ClassLoader
+    ) {
+        val selfClass by weak {
+            configs.class_.nameOrNull?.toClass(classLoader)
+        }
+
+        fun toggle() = Method(
+            configs.toggle.nameOrNull,
+            configs.toggle.parameters.valuesListOrNull
+        )
+    }
+
+    class AutoPlayViewModelModule internal constructor(
+        private val configs: Configs.AutoPlayViewModel,
+        private val classLoader: ClassLoader
+    ) {
+        val selfClass by weak {
+            configs.class_.nameOrNull?.toClass(classLoader)
+        }
+
+        // The toggle signature depends on the host version:
+        // - below 400301 it is a static method taking the AutoPlayViewModel itself, so callers
+        //   obtain an activity-scoped AutoPlayViewModel and invoke this method statically;
+        // - 400301 and above it is an instance method taking a single String source parameter,
+        //   so callers invoke it on the AutoPlayViewModel instance instead.
+        // NOTE: For host versions at or above 400301, use `FeedAutoPlayBridgeModule.toggle()`;
+        //  the host dispatches both the Native and KMP branches on its own.
+        fun toggle() = Method(
+            configs.toggle.nameOrNull,
+            configs.toggle.parameters.valuesListOrNull
+        )
+    }
+
+    class AutoPlayViewModelProviderModule internal constructor(
+        private val configs: Configs.AutoPlayViewModelProvider,
+        private val classLoader: ClassLoader
+    ) {
+        val selfClass by weak {
+            configs.class_.nameOrNull?.toClass(classLoader)
+        }
+
+        fun of() = Method(
+            configs.of.nameOrNull,
+            configs.of.parameters.valuesListOrNull
+        )
+    }
+
+    class MainBottomTabViewNewModule internal constructor(
+        private val configs: Configs.MainBottomTabViewNew,
+        private val classLoader: ClassLoader
+    ) {
+        val selfClass by weak {
+            configs.class_.nameOrNull?.toClass(classLoader)
+        }
+
+        fun setBackgroundColor() = Method(
+            configs.setBackgroundColor.nameOrNull,
+            configs.setBackgroundColor.parameters.valuesListOrNull
+        )
+    }
+
+    class MainPageBottomSpaceHelperModule internal constructor(
+        private val configs: Configs.MainPageBottomSpaceHelper,
+        private val classLoader: ClassLoader
+    ) {
+        val selfClass by weak {
+            configs.class_.nameOrNull?.toClass(classLoader)
+        }
+
+        fun doAdaptation() = Method(
+            configs.doAdaptation.nameOrNull,
+            configs.doAdaptation.parameters.valuesListOrNull
         )
     }
 
@@ -6140,6 +6222,242 @@ class DouyinPackage(private val classLoader: ClassLoader, context: Context) {
                             populateFailedMsg.format(
                                 TAG,
                                 Configs.OfflineKevaUtils.getDescriptor().name
+                            ),
+                            it
+                        )
+                    }
+                }
+
+                if (hostVersionCode >= 400301L) {
+                    feedAutoPlayBridge = feedAutoPlayBridge {
+                        runCatching {
+                            val autoPlayBridgeClassData = bridge.findClass {
+                                matcher {
+                                    usingStrings {
+                                        add("AutoPlayKmpBridgeService_<clinit>_mainHandler", StringMatchType.Equals)
+                                    }
+                                }
+                            }.singleOrNull()
+                            val toggleMethodData = autoPlayBridgeClassData?.let {
+                                bridge.findMethod {
+                                    searchClasses = listOf(it)
+                                    matcher {
+                                        modifiers = Modifier.PUBLIC or Modifier.STATIC
+                                        returnType = "java.lang.Boolean"
+                                        params {
+                                            add("android.content.Context")
+                                        }
+                                        usingStrings {
+                                            add("normal", StringMatchType.Equals)
+                                        }
+                                    }
+                                }.singleOrNull()
+                            }
+
+                            requireAllNotNullThen(
+                                autoPlayBridgeClassData,
+                                toggleMethodData
+                            ) { classData, toggleMethod ->
+                                class_ = class_ {
+                                    name = classData.name
+                                }
+                                toggle = method {
+                                    name = toggleMethod.methodName
+                                    parameters = MethodKt.parameters {
+                                        values.clear()
+                                        values.addAll(toggleMethod.paramTypeNames)
+                                    }
+                                }
+                            }
+                        }.onFailure {
+                            YLog.error(
+                                populateFailedMsg.format(
+                                    TAG,
+                                    Configs.FeedAutoPlayBridge.getDescriptor().name
+                                ),
+                                it
+                            )
+                        }
+                    }
+                } else {
+                    YLog.warn(
+                        "$TAG: ${Configs.FeedAutoPlayBridge.getDescriptor().name} is only available since host version 40.3.0," +
+                            " fields are intentionally left unfilled"
+                    )
+                }
+
+                autoPlayViewModel = autoPlayViewModel {
+                    runCatching {
+                        val autoPlayViewModelClassName =
+                            "com.ss.android.ugc.aweme.feed.plato.business.contentconsumption.autoplay.AutoPlayViewModel"
+                        val autoPlayViewModelClassData = bridge.getClassData(autoPlayViewModelClassName)
+                        val toggleMethodData = autoPlayViewModelClassData?.let {
+                            bridge.findMethod {
+                                searchClasses = listOf(it)
+                                matcher {
+                                    modifiers = Modifier.PUBLIC
+                                    returnType = "void"
+                                    usingStrings {
+                                        add("auto_play_key", StringMatchType.Equals)
+                                    }
+                                }
+                            }.singleOrNull()
+                        }
+
+                        requireAllNotNullThen(
+                            autoPlayViewModelClassData,
+                            toggleMethodData
+                        ) { classData, toggleMethod ->
+                            class_ = class_ {
+                                name = classData.name
+                            }
+                            toggle = method {
+                                name = toggleMethod.methodName
+                                parameters = MethodKt.parameters {
+                                    values.clear()
+                                    values.addAll(toggleMethod.paramTypeNames)
+                                }
+                            }
+                        }
+                    }.onFailure {
+                        YLog.error(
+                            populateFailedMsg.format(
+                                TAG,
+                                Configs.AutoPlayViewModel.getDescriptor().name
+                            ),
+                            it
+                        )
+                    }
+                }
+
+                autoPlayViewModelProvider = autoPlayViewModelProvider {
+                    runCatching {
+                        val autoPlayViewModelProviderMethodData = bridge.findMethod {
+                            matcher {
+                                modifiers = Modifier.STATIC
+                                returnType =
+                                    "com.ss.android.ugc.aweme.feed.plato.business.contentconsumption.autoplay.AutoPlayViewModel"
+                                params {
+                                    add("android.content.Context")
+                                }
+                                invokeMethods {
+                                    add {
+                                        descriptor =
+                                            "Landroidx/lifecycle/ViewModelProviders;->of(Landroidx/fragment/app/FragmentActivity;)" +
+                                            "Landroidx/lifecycle/ViewModelProvider;"
+                                    }
+                                }
+                            }
+                        }.singleOrNull()
+
+                        requireAllNotNullThen(
+                            autoPlayViewModelProviderMethodData?.declaredClass,
+                            autoPlayViewModelProviderMethodData
+                        ) { classData, methodData ->
+                            class_ = class_ {
+                                name = classData.name
+                            }
+                            of = method {
+                                name = methodData.methodName
+                                parameters = MethodKt.parameters {
+                                    values.clear()
+                                    values.addAll(methodData.paramTypeNames)
+                                }
+                            }
+                        }
+                    }.onFailure {
+                        YLog.error(
+                            populateFailedMsg.format(
+                                TAG,
+                                Configs.AutoPlayViewModelProvider.getDescriptor().name
+                            ),
+                            it
+                        )
+                    }
+                }
+
+                mainBottomTabViewNew = mainBottomTabViewNew {
+                    runCatching {
+                        val mainBottomTabViewNewClassData = bridge.findClass {
+                            matcher {
+                                usingStrings {
+                                    add("MainBottomTabViewNew", StringMatchType.Equals)
+                                    add("set_background_color", StringMatchType.Equals)
+                                }
+                            }
+                        }.singleOrNull()
+                        val setBackgroundColorMethodData = mainBottomTabViewNewClassData?.let {
+                            bridge.findMethod {
+                                searchClasses = listOf(it)
+                                matcher {
+                                    returnType = "void"
+                                    params {
+                                        add("int")
+                                    }
+                                    usingStrings {
+                                        add("set_background_color", StringMatchType.Equals)
+                                    }
+                                }
+                            }.singleOrNull()
+                        }
+
+                        requireAllNotNullThen(
+                            mainBottomTabViewNewClassData,
+                            setBackgroundColorMethodData
+                        ) { classData, methodData ->
+                            class_ = class_ {
+                                name = classData.name
+                            }
+                            setBackgroundColor = method {
+                                name = methodData.methodName
+                                parameters = MethodKt.parameters {
+                                    values.clear()
+                                    values.addAll(methodData.paramTypeNames)
+                                }
+                            }
+                        }
+                    }.onFailure {
+                        YLog.error(
+                            populateFailedMsg.format(
+                                TAG,
+                                Configs.MainBottomTabViewNew.getDescriptor().name
+                            ),
+                            it
+                        )
+                    }
+                }
+
+                mainPageBottomSpaceHelper = mainPageBottomSpaceHelper {
+                    runCatching {
+                        val doAdaptationMethodData = bridge.findMethod {
+                            matcher {
+                                usingStrings {
+                                    add("MainPage_BottomSpace", StringMatchType.Equals)
+                                    add("live_detail_surfaceview", StringMatchType.Equals)
+                                }
+                            }
+                        }.singleOrNull()
+
+                        requireAllNotNullThen(
+                            doAdaptationMethodData?.declaredClass,
+                            doAdaptationMethodData
+                        ) { classData, methodData ->
+                            class_ = class_ {
+                                name = classData.name
+                            }
+                            doAdaptation = method {
+                                name = methodData.methodName
+                                parameters = MethodKt.parameters {
+                                    values.clear()
+                                    values.addAll(methodData.paramTypeNames)
+                                }
+                            }
+                        }
+                    }.onFailure {
+                        YLog.error(
+                            populateFailedMsg.format(
+                                TAG,
+                                Configs.MainPageBottomSpaceHelper.getDescriptor().name
                             ),
                             it
                         )

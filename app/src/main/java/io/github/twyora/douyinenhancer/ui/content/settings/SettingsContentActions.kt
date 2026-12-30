@@ -12,7 +12,7 @@ class SettingsContentSaveActions(
     val onRemoveMultiImageWatermarkChange: (Boolean) -> Unit,
     val onUnfilterTodayPubDownloadChange: (Boolean) -> Unit,
     val onPreserveOfflineCacheChange: (Boolean) -> Unit,
-    val onUnlimitedOfflineCacheCountChange: (Boolean) -> Unit
+    val onOfflineCacheCountLimitChange: (Int) -> Unit
 )
 
 @Stable
@@ -26,6 +26,7 @@ class SettingsContentFeedActions(
     val onForceDescTimeVisibleChange: (Boolean) -> Unit,
     val onPurifyShareLinkChange: (Boolean) -> Unit,
     val onBlockAutoReplayChange: (Boolean) -> Unit,
+    val onToggleAutoPlayChange: (Boolean) -> Unit,
     val onBlockResumePlaybackChange: (Boolean) -> Unit,
     val onKeepInheritedSpeedChange: (Boolean) -> Unit
 )
@@ -37,7 +38,8 @@ class SettingsContentUiActions(
     val onNavigateToHomeTopCornerEntrance: () -> Unit,
     val onKeepDanmakuVisibleChange: (Boolean) -> Unit,
     val onHideFollowButtonChange: (Boolean) -> Unit,
-    val onKeepCleanModeChange: (Boolean) -> Unit
+    val onKeepCleanModeChange: (Boolean) -> Unit,
+    val onImmersiveBottomBarChange: (Boolean) -> Unit
 )
 
 @Stable

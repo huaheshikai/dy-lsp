@@ -9,7 +9,7 @@ data class SettingsContentSaveConfig(
     val removeMultiImageWatermark: Boolean,
     val unfilterTodayPubDownload: Boolean,
     val preserveOfflineCache: Boolean,
-    val unlimitedOfflineCacheCount: Boolean
+    val offlineCacheCountLimit: Int
 )
 
 data class SettingsContentFeedConfig(
@@ -21,11 +21,17 @@ data class SettingsContentFeedConfig(
     val forceDescTimeVisible: Boolean,
     val purifyShareLink: Boolean,
     val blockAutoReplay: Boolean,
+    val toggleAutoPlay: Boolean,
     val blockAutoResumePlayback: Boolean,
     val keepInheritedSpeed: Boolean
 )
 
-data class SettingsContentUiConfig(val keepDanmakuVisible: Boolean, val hideFollowButton: Boolean, val keepCleanMode: Boolean)
+data class SettingsContentUiConfig(
+    val keepDanmakuVisible: Boolean,
+    val hideFollowButton: Boolean,
+    val keepCleanMode: Boolean,
+    val immersiveBottomBar: Boolean
+)
 
 data class SettingsContentMessageConfig(
     val antiRecallEnabled: Boolean,

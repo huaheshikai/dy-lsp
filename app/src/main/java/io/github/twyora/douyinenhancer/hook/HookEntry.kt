@@ -23,7 +23,11 @@ object HookEntry : YukiHookXposedModule {
     override fun onInit() = configure {
         logging {
             tag = "DouyinEnhancer"
-            enabled = true
+            level = if (BuildConfig.DEBUG) {
+                YLog.Level.DEBUG
+            } else {
+                YLog.Level.INFO
+            }
             recording = false
         }
         debug = BuildConfig.DEBUG
@@ -35,14 +39,19 @@ object HookEntry : YukiHookXposedModule {
             withProcess(mainProcessName) {
                 withApplicationReady { application ->
                     ModuleApp.init(this@withProcess)
-                    ConfigManager.init(application, RemoteKVStorage.Companion)
                     MimeTypeDetector.init(this@withProcess.module.javaClass.classLoader)
+
+                    ConfigManager.init(context = application, ikvFactory = RemoteKVStorage.Companion)
+                    ConfigManager.module.verboseDisabled.value.let {
+                        if (!BuildConfig.DEBUG && !it) {
+                            YLog.Config.level = YLog.Level.DEBUG
+                        }
+                        YLog.info("$TAG: verbose log disabling is $it")
+                    }
+
                     // load cached HookInfo and run hooks when app context is available
                     DouyinPackage.init(application.classLoader, application)
                     MessagePrivacyHooker.init(application)
-
-                    val verboseDisabled = ConfigManager.module.verboseDisabled.value
-                    YLog.info("$TAG: verbose log disabling is $verboseDisabled")
 
                     HookerRegistry.mainProcessHookers.forEach {
                         loadHooker(it)

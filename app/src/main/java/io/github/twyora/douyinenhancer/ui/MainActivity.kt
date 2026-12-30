@@ -639,8 +639,8 @@ class MainActivity : ComponentActivity() {
                 onPreserveOfflineCacheChange = {
                     vm.setPreserveOfflineCache(it)
                 },
-                onUnlimitedOfflineCacheCountChange = {
-                    vm.setUnlimitedOfflineCacheCount(it)
+                onOfflineCacheCountLimitChange = {
+                    vm.setOfflineCacheCountLimit(it)
                 }
             )
         }
@@ -673,6 +673,9 @@ class MainActivity : ComponentActivity() {
                 onBlockAutoReplayChange = {
                     vm.setBlockAutoReplay(it)
                 },
+                onToggleAutoPlayChange = {
+                    vm.setToggleAutoPlay(it)
+                },
                 onBlockResumePlaybackChange = {
                     vm.setBlockResumePlayback(it)
                 },
@@ -700,6 +703,9 @@ class MainActivity : ComponentActivity() {
                 },
                 onKeepCleanModeChange = {
                     vm.setKeepCleanMode(it)
+                },
+                onImmersiveBottomBarChange = {
+                    vm.setImmersiveBottomBar(it)
                 }
             )
         }

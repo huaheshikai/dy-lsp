@@ -4,9 +4,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.github.twyora.douyinenhancer.R
@@ -186,13 +198,12 @@ fun SettingsContentSaveSection(
             saveActions.onPreserveOfflineCacheChange(it)
         }
 
-        SwitchPreferenceItem(
-            title = stringResource(R.string.pref_save_unlimited_offline_cache_count_title),
-            summary = stringResource(R.string.pref_save_unlimited_offline_cache_count_summary),
-            checked = saveState.unlimitedOfflineCacheCount
-        ) {
-            saveActions.onUnlimitedOfflineCacheCountChange(it)
-        }
+        OfflineCacheCountPreferenceItem(
+            limit = saveState.offlineCacheCountLimit,
+            onLimitChange = {
+                saveActions.onOfflineCacheCountLimitChange(it)
+            }
+        )
     }
 }
 
@@ -280,6 +291,14 @@ fun SettingsContentFeedSection(
         }
 
         SwitchPreferenceItem(
+            title = stringResource(R.string.pref_toggle_autoplay_title),
+            summary = stringResource(R.string.pref_toggle_autoplay_summary),
+            checked = feedState.toggleAutoPlay
+        ) {
+            feedActions.onToggleAutoPlayChange(it)
+        }
+
+        SwitchPreferenceItem(
             title = stringResource(R.string.pref_feed_block_resume_playback_title),
             summary = stringResource(R.string.pref_feed_block_resume_playback_summary),
             checked = feedState.blockAutoResumePlayback
@@ -349,6 +368,14 @@ fun SettingsContentUiSection(uiState: SettingsContentUiConfig, uiActions: Settin
             checked = uiState.keepCleanMode
         ) {
             uiActions.onKeepCleanModeChange(it)
+        }
+
+        SwitchPreferenceItem(
+            title = stringResource(R.string.pref_ui_immersive_bottom_bar_title),
+            summary = stringResource(R.string.pref_ui_immersive_bottom_bar_summary),
+            checked = uiState.immersiveBottomBar
+        ) {
+            uiActions.onImmersiveBottomBarChange(it)
         }
     }
 }
@@ -432,6 +459,78 @@ fun SettingsContentModuleSection(
     }
 }
 
+@Composable
+private fun OfflineCacheCountPreferenceItem(limit: Int, onLimitChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+    var showEditorDialog by remember {
+        mutableStateOf(false)
+    }
+
+    PreferenceItem(
+        title = stringResource(R.string.pref_save_unlimited_offline_cache_count_title),
+        modifier = modifier,
+        onClick = {
+            showEditorDialog = true
+        }
+    )
+
+    if (showEditorDialog) {
+        var draftLimit by remember {
+            mutableStateOf(limit.toString())
+        }
+
+        AlertDialog(
+            onDismissRequest = {
+                showEditorDialog = false
+            },
+            title = {
+                Text(text = stringResource(R.string.pref_save_unlimited_offline_cache_count_title))
+            },
+            text = {
+                Column {
+                    Text(
+                        text = stringResource(R.string.pref_save_unlimited_offline_cache_count_hint),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = draftLimit,
+                        onValueChange = {
+                            draftLimit = it
+                        },
+                        modifier = Modifier.padding(top = 8.dp),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        draftLimit.toIntOrNull()?.let {
+                            onLimitChange(it)
+                            showEditorDialog = false
+                        }
+                    }
+                ) {
+                    Text(text = stringResource(android.R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showEditorDialog = false
+                    }
+                ) {
+                    Text(text = stringResource(android.R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
 @Preview(locale = "zh")
 @Composable
 fun SettingsContentPreview() {
@@ -455,7 +554,7 @@ fun SettingsContentPreview() {
                 removeMultiImageWatermark = false,
                 unfilterTodayPubDownload = false,
                 preserveOfflineCache = false,
-                unlimitedOfflineCacheCount = false
+                offlineCacheCountLimit = 0
             ),
             SettingsContentFeedConfig(
                 disableDoubleTapDigg = false,
@@ -466,10 +565,16 @@ fun SettingsContentPreview() {
                 forceDescTimeVisible = false,
                 purifyShareLink = false,
                 blockAutoReplay = false,
+                toggleAutoPlay = false,
                 blockAutoResumePlayback = false,
                 keepInheritedSpeed = false
             ),
-            SettingsContentUiConfig(keepDanmakuVisible = false, hideFollowButton = false, keepCleanMode = false),
+            SettingsContentUiConfig(
+                keepDanmakuVisible = false,
+                hideFollowButton = false,
+                keepCleanMode = false,
+                immersiveBottomBar = false
+            ),
             SettingsContentModuleConfig(hiddenFeature = false, disableVerbose = false)
         ),
         actions = SettingsContentActions(
@@ -491,7 +596,7 @@ fun SettingsContentPreview() {
                 onRemoveMultiImageWatermarkChange = {},
                 onUnfilterTodayPubDownloadChange = {},
                 onPreserveOfflineCacheChange = {},
-                onUnlimitedOfflineCacheCountChange = {}
+                onOfflineCacheCountLimitChange = {}
             ),
             feedActions = SettingsContentFeedActions(
                 onNavigateToRecommendedFeedFilter = {},
@@ -503,6 +608,7 @@ fun SettingsContentPreview() {
                 onForceDescTimeVisibleChange = {},
                 onPurifyShareLinkChange = {},
                 onBlockAutoReplayChange = {},
+                onToggleAutoPlayChange = {},
                 onBlockResumePlaybackChange = {},
                 onKeepInheritedSpeedChange = {}
             ),
@@ -512,7 +618,8 @@ fun SettingsContentPreview() {
                 onNavigateToHomeTopCornerEntrance = {},
                 onKeepDanmakuVisibleChange = {},
                 onHideFollowButtonChange = {},
-                onKeepCleanModeChange = {}
+                onKeepCleanModeChange = {},
+                onImmersiveBottomBarChange = {}
             ),
             configActions = SettingsContentConfigActions(
                 onExportConfig = {},
