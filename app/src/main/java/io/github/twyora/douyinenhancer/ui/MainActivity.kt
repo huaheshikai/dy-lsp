@@ -390,9 +390,6 @@ class MainActivity : ComponentActivity() {
                 onOpenRepository = {
                     mainVm.requestOpenUrl(R.string.repository_url)
                 },
-                onViewRelease = {
-                    mainVm.requestOpenUrl(R.string.latest_release_page_url)
-                },
                 onVersionClick = {
                     mainVm.onVersionClick()
                 },

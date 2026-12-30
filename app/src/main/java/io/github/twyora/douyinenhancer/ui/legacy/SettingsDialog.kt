@@ -35,7 +35,6 @@ import io.github.twyora.douyinenhancer.utils.Reflect.Field
 import io.github.twyora.douyinenhancer.utils.Reflect.setFieldQuietly
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.net.URL
 import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -45,11 +44,6 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.io.encoding.Base64
 import kotlin.system.exitProcess
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
 import org.erdtman.jcs.JsonCanonicalizer
 import org.json.JSONArray
@@ -77,7 +71,6 @@ class SettingsDialog(context: Context) :
         Preference.OnPreferenceChangeListener {
         private var fastkv: FastKV? = null
         private var hiddenFeatureClickCount = 0
-        private val scope = MainScope()
 
         @Deprecated("Deprecated in Java")
         override fun onCreate(savedInstanceState: Bundle?) {
@@ -131,14 +124,11 @@ class SettingsDialog(context: Context) :
             findPreference("version")?.onPreferenceClickListener = this
             findPreference("build_time")?.summary =
                 SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(BuildConfig.BUILD_TIMESTAMP)
-
-            checkUpdate()
         }
 
         @Deprecated("Deprecated in Java")
         override fun onDestroy() {
             super.onDestroy()
-            scope.cancel()
             fastkv?.close()
         }
 
@@ -492,56 +482,6 @@ class SettingsDialog(context: Context) :
             }
 
             return true
-        }
-
-        private fun checkUpdate() = scope.launch {
-            val latestReleaseURL = ModuleApp.instance.resources.getString(R.string.latest_release_api_url)
-            val latestReleaseJson = runCatching {
-                withContext(Dispatchers.IO) {
-                    JSONObject(
-                        URL(latestReleaseURL).readText()
-                    )
-                }
-            }.onFailure {
-                YLog.error("$TAG: fetch latest release failed", it)
-            }.getOrNull()
-            if (latestReleaseJson == null) {
-                YLog.info("$TAG: skip update check, no release data")
-                return@launch
-            }
-
-            val latestReleaseVer = latestReleaseJson.optString("name").removePrefix("v").removePrefix("V")
-            if (latestReleaseVer.isNotBlank() && BuildConfig.VERSION_NAME != latestReleaseVer) {
-                findPreference("version")?.apply {
-                    summary = "${BuildConfig.VERSION_NAME} ($latestReleaseVer)"
-                }
-                findPreference("update")?.apply {
-                    title = ModuleApp.instance.resources.getString(R.string.pref_about_update_available_title)
-                    summary = latestReleaseJson.optString("body").takeIf {
-                        it.isNotBlank()
-                    }?.let {
-                        if (it.length > 80) {
-                            it.take(80) + "..."
-                        } else {
-                            it
-                        }
-                    } ?: ModuleApp.instance.resources.getString(R.string.pref_about_update_available_summary)
-                }
-                val counter = ConfigManager.module.notifyUpdateCooldown.value
-                val newCounter =
-                    (counter - 1 + ModuleConfigProvider.NOTIFY_UPDATE_COOLDOWN_PERIOD) % ModuleConfigProvider.NOTIFY_UPDATE_COOLDOWN_PERIOD
-                ConfigManager.module.notifyUpdateCooldown.value = newCounter
-                if (newCounter == 0) {
-                    context.toast(ModuleApp.instance.resources.getString(R.string.notify_update_available))
-                }
-            } else {
-                findPreference("update")?.apply {
-                    title = ModuleApp.instance.resources.getString(R.string.pref_about_up_to_date_title)
-                    summary = latestReleaseJson.optString("body").ifEmpty {
-                        ModuleApp.instance.resources.getString(R.string.pref_about_up_to_date_summary)
-                    }
-                }
-            }
         }
 
         companion object {

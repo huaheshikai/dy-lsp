@@ -48,11 +48,7 @@ fun HomeContent(uiState: HomeContentUiState, uiActions: HomeContentUiActions, mo
         item {
             PreferenceItem(
                 title = stringResource(R.string.pref_about_version_title),
-                summary = BuildConfig.VERSION_NAME + if (uiState.updateState.latestVersionName != BuildConfig.VERSION_NAME) {
-                    " (${uiState.updateState.latestVersionName})"
-                } else {
-                    ""
-                }
+                summary = BuildConfig.VERSION_NAME
             ) {
                 uiActions.onVersionClick()
             }
@@ -63,30 +59,6 @@ fun HomeContent(uiState: HomeContentUiState, uiActions: HomeContentUiActions, mo
                 summary = stringResource(R.string.pref_about_author_summary)
             ) {
                 uiActions.onOpenAuthor()
-            }
-        }
-        item {
-            PreferenceItem(
-                title = if (BuildConfig.VERSION_NAME == uiState.updateState.latestVersionName) {
-                    stringResource(R.string.pref_about_up_to_date_title)
-                } else {
-                    stringResource(R.string.pref_about_update_available_title)
-                },
-                summary = uiState.updateState.releaseBody?.takeIf {
-                    it.isNotBlank()
-                }?.let {
-                    if (it.length > 80) {
-                        it.take(80) + "..."
-                    } else {
-                        it
-                    }
-                } ?: if (BuildConfig.VERSION_NAME == uiState.updateState.latestVersionName) {
-                    stringResource(R.string.pref_about_up_to_date_summary)
-                } else {
-                    stringResource(R.string.pref_about_update_available_summary)
-                }
-            ) {
-                uiActions.onViewRelease()
             }
         }
         item {

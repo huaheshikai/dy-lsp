@@ -9,14 +9,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation3.runtime.NavKey
 import com.highcapable.yukihookapi.YukiHook
-import com.highcapable.yukihookapi.hook.log.YLog
 import com.highcapable.yukihookapi.runtime.bridge.FrameworkServiceBridge
-import io.github.twyora.douyinenhancer.BuildConfig
 import io.github.twyora.douyinenhancer.R
 import io.github.twyora.douyinenhancer.config.ConfigManager
 import io.github.twyora.douyinenhancer.ui.event.SnackEvent
-import java.net.URL
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,8 +22,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 class HomeContentViewModel(application: Application) : AndroidViewModel(application) {
     private val launcherAlias = ComponentName(
@@ -39,11 +33,7 @@ class HomeContentViewModel(application: Application) : AndroidViewModel(applicat
         field = MutableStateFlow(
             HomeContentUiState(
                 launcherIconHidden = false,
-                moduleActivationState = false,
-                updateState = HomeContentUpdateState(
-                    latestVersionName = BuildConfig.VERSION_NAME,
-                    releaseBody = null
-                )
+                moduleActivationState = false
             )
         )
 
@@ -93,18 +83,6 @@ class HomeContentViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
         }
-
-        viewModelScope.launch {
-            fetchUpdateInfo()?.let { updateInfo ->
-                uiState.update {
-                    it.copy(updateState = updateInfo)
-                }
-
-                if (BuildConfig.VERSION_NAME != updateInfo.latestVersionName) {
-                    sendSnack(SnackEvent(R.string.notify_update_available))
-                }
-            }
-        }
     }
 
     @SuppressLint("EmptySuperCall")
@@ -131,31 +109,6 @@ class HomeContentViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
     }
-
-    private suspend fun fetchUpdateInfo(): HomeContentUpdateState? = runCatching {
-        val latestReleaseJson = withContext(Dispatchers.IO) {
-            JSONObject(
-                URL(
-                    getApplication<Application>().getString(
-                        R.string.latest_release_api_url
-                    )
-                ).readText()
-            )
-        }
-
-        val latestVersionName = latestReleaseJson.optString("name").removePrefix("v").removePrefix("V").ifBlank {
-            YLog.warn("$TAG: version name fetched from remote is blank!")
-            return@runCatching null
-        }
-        val releaseBody = latestReleaseJson.optString("body")
-
-        HomeContentUpdateState(
-            latestVersionName = latestVersionName,
-            releaseBody = releaseBody
-        )
-    }.onFailure {
-        YLog.error("$TAG: fetch latest release failed", it)
-    }.getOrNull()
 
     fun requestOpenUrl(@StringRes resId: Int) {
         triggerOpenUrl.tryEmit(resId)
@@ -193,8 +146,6 @@ class HomeContentViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     companion object {
-        private val TAG = this::class.simpleName
-
         private const val HIDDEN_FEATURE_TRIGGER_CLICK_COUNT = 20
         private const val HIDDEN_FEATURE_HINT_FROM_CLICK_COUNT = 17
     }
